@@ -4,7 +4,7 @@
 import socket
 import time
 
-TCP_IP = "192.168.50.XXX" # Set the last three digits to your ESP32's assigned 3 digit code
+TCP_IP = "192.168.50.227" # Set the last three digits to your ESP32's assigned 3 digit code
 TCP_PORT = 5005 # Keep this on port 5005.
 TIMEOUT_S = 5 # Timeout is 5 seconds
 
@@ -35,17 +35,19 @@ def encode_nums(n1, n2):
 
 def compute(sock):
     while True:
-        # TODO: Take in two numbers via the command terminal
+        # TODO completed: Read the two integers from the terminal.
+        n1 = int(input("Enter the first integer: "))
+        n2 = int(input("Enter the second integer: "))
 
-        # TODO: convert input numbers into a properly terminated string.
-        # e.g. n1 = 2 and n2 = 5 becomes "2,5\n"
-        # HINT: Are there any functions defined in this script we can use?
+        # TODO completed: Encode both integers as a newline-terminated message.
+        data = encode_nums(n1, n2)
 
         # Send the data string over to the ESP32 over previously created socket
         sock.sendall(data)
 
-        # TODO: Receive the summed results from the ESP32.
-        # HINT: Look at functions defined above. What function would be useful for receiving data?
+        # TODO completed: Receive and print the ESP32's response.
+        result = recv_line(sock)
+        print(f"Sum: {result}")
         time.sleep(0.1)
 
 if __name__ == "__main__":
