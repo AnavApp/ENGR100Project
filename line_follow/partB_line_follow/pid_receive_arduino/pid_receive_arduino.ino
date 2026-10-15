@@ -18,34 +18,34 @@ void Set_Speed(int Left, int Right)
 
 void forward() {
   // Go forward
-  digitalWrite(7, LOW);        // Set Pin #7 to LOW and set Pin #8 to HIGH, making two left-side wheels rotate forward.
-  digitalWrite(8, HIGH);
-  digitalWrite(9, HIGH);       // Set Pin #11 to LOW and set Pin #9 to HIGH, making two right-side wheels rotate forward.
-  digitalWrite(11, LOW);
+  digitalWrite(7, HIGH);       // Set Pin #7 to HIGH and set Pin #8 to LOW, making two left-side wheels rotate forward.
+  digitalWrite(8, LOW);
+  digitalWrite(9, LOW);        // Set Pin #11 to HIGH and set Pin #9 to LOW, making two right-side wheels rotate forward.
+  digitalWrite(11, HIGH);
 }
 
 void back() {
    // Go backward
-  digitalWrite(7, HIGH);       // Set Pin #7 to HIGH and set Pin #8 to LOW, making two left-side wheels rotate backward.
-  digitalWrite(8, LOW);
-  digitalWrite(9, LOW);        // Set Pin #11 to HIGH and set Pin #9 to LOW, making two right-side wheels rotate backward.
-  digitalWrite(11, HIGH);
-}
-
-void left() {
-  // Turn right
-  digitalWrite(7, HIGH);       // Set Pin #7 to HIGH and set Pin #8 to LOW, making two left-side wheels rotate backward.
-  digitalWrite(8, LOW);
-  digitalWrite(9, HIGH);       // Set Pin #11 to LOW and set Pin #9 to HIGH, making two right-side wheels rotate forward.
+  digitalWrite(7, LOW);        // Set Pin #7 to LOW and set Pin #8 to HIGH, making two left-side wheels rotate backward.
+  digitalWrite(8, HIGH);
+  digitalWrite(9, HIGH);       // Set Pin #11 to LOW and set Pin #9 to HIGH, making two right-side wheels rotate backward.
   digitalWrite(11, LOW);
 }
 
-void right() {
+void left() {
   // Turn left
-  digitalWrite(7, LOW);        // Set Pin #7 to LOW and set Pin #8 to HIGH, making two left-side wheels rotate forward.
+  digitalWrite(7, LOW);        // Set Pin #7 to LOW and set Pin #8 to HIGH, making two left-side wheels rotate backward.
   digitalWrite(8, HIGH);
-  digitalWrite(9, LOW);        // Set Pin #11 to HIGH and set Pin #9 to LOW, making two right-side wheels rotate backward.
+  digitalWrite(9, LOW);        // Set Pin #11 to HIGH and set Pin #9 to LOW, making two right-side wheels rotate forward.
   digitalWrite(11, HIGH);
+}
+
+void right() {
+  // Turn right
+  digitalWrite(7, HIGH);       // Set Pin #7 to HIGH and set Pin #8 to LOW, making two left-side wheels rotate forward.
+  digitalWrite(8, LOW);
+  digitalWrite(9, HIGH);       // Set Pin #11 to LOW and set Pin #9 to HIGH, making two right-side wheels rotate backward.
+  digitalWrite(11, LOW);
 }
 
 void stopcar() {
