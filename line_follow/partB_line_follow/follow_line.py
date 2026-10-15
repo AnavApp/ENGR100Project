@@ -38,6 +38,12 @@ def recv_line(sock):
 
 def follow_line(sock):
     vid = cv2.VideoCapture(line_follow_url)
+
+    # FPS counter: count frames and recompute the rate once per second
+    fps = 0.0
+    fps_frame_count = 0
+    fps_start_time = time.time()
+
     while True:
         # Capture current frame from ESP32
         ret, frame = vid.read()
@@ -45,6 +51,15 @@ def follow_line(sock):
             print("Couldn't read frame. Killing program.")
             sock.sendall(b"STOP\n")
             break
+
+        # Update FPS
+        fps_frame_count += 1
+        elapsed = time.time() - fps_start_time
+        if elapsed >= 1.0:
+            fps = fps_frame_count / elapsed
+            print(f"FPS: {fps:.1f}")
+            fps_frame_count = 0
+            fps_start_time = time.time()
 
         # Blur the frame to reduce noise
         frame = cv2.GaussianBlur(frame, (5, 5), 0)
@@ -127,6 +142,9 @@ def follow_line(sock):
         # Draw the x-axis median line and frame center
         cv2.circle(frame, (center_of_frame[0], center_of_frame[1]), 7, (255, 255, 255), -1)
         cv2.line(frame, (center_of_frame[0], 0), (center_of_frame[0], frame.shape[0]), (0, 255, 255), 2)
+
+        # Display FPS in the bottom-left corner
+        cv2.putText(frame, f"FPS: {fps:.1f}", (0, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
 
         # Display the current video frame
         cv2.imshow("Current Line-Following Output", frame)
