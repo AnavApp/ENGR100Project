@@ -1,0 +1,74 @@
+# Supply rover settings. Loaded by project/laptop/config.py.
+# Design: docs/lld/config/rover-config.md
+# Values marked "calibrate" are placeholders until measured on the real course.
+# Wi-Fi passwords do NOT go here; they live in each sketch's secrets.h.
+
+[network]
+down_cam_ip = "192.168.50.227"    # downward ESP32-CAM + command bridge (lab value)
+front_cam_ip = "192.168.50.228"   # front marker ESP32-CAM
+command_port = 5005
+connect_timeout_s = 5.0
+link_dead_s = 1.0                 # no Nano message for this long -> FAULT
+
+# Red wraps around hue 0/180, so it uses two ranges.
+[colors.red]
+ranges = [ { low = [0, 120, 70],   high = [8, 255, 255] },
+           { low = [170, 120, 70], high = [179, 255, 255] } ]   # calibrate
+[colors.green]
+ranges = [ { low = [40, 80, 50],   high = [85, 255, 255] } ]    # calibrate
+[colors.blue]
+ranges = [ { low = [95, 120, 50],  high = [130, 255, 255] } ]   # calibrate
+[trunk]
+ranges = [ { low = [0, 0, 0],      high = [179, 255, 60] } ]    # black tape, calibrate
+[arrival]
+ranges = [ { low = [20, 100, 100], high = [35, 255, 255] } ]    # yellow strip, calibrate
+
+[line]
+roi_top_fraction = 0.4        # use only the bottom 60% of the frame
+min_area_px = 400
+good_area_px = 1500
+min_width_px = 12
+max_width_px = 120
+max_fit_residual = 15.0
+max_jump_px = 60.0
+angle_weight = 65.0           # current lab value
+min_confidence = 0.5
+lost_frames = 5
+reacquire_frames = 8
+fork_switch_ratio = 0.35
+arrival_min_area_px = 3000
+arrival_frames = 3
+
+[marker]
+min_radius_px = 15
+min_circularity = 0.75
+stable_frames = 8
+
+[control]
+kp = 0.75                      # current lab value
+ki = 0.0
+kd = 0.05                      # lab used 0.15 with a fixed dt of 0.2 s; real dt is smaller
+integral_limit = 200.0
+base_speed = 100
+min_speed = 60
+max_speed = 160
+slowdown_gain = 0.5
+left_trim = 1.0
+right_trim = 1.0
+tick_hz = 15.0
+start_delay_s = 2.0
+
+[teleop]
+speed = 100
+turn_speed = 90
+
+[nano]                         # record only; the firmware is the source of truth
+sensor_pins = ["A0/A1", "A2/A3"]   # trig/echo for sensor 1 (forward-left) and 2 (forward-right)
+buzzer_pin = "D12"
+stop_cm = 15
+clear_cm = 20
+watchdog_ms = 300
+
+[logging]
+log_dir = "logs"               # relative to the project/ folder
+save_debug_frames = false
