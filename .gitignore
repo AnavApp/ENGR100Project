@@ -7,3 +7,22 @@ __pycache__/
 
 # macOS junk
 .DS_Store
+
+# Wi-Fi credentials (copy secrets.h.example to secrets.h in each sketch folder)
+**/secrets.h
+
+# Rover run logs, debug frames, tuner backups
+project/logs/
+*.toml.bak
+
+# Recordings, model weights, archives, scratch
+*.mp4
+*.mov
+*.pt
+*.onnx
+*.zip
+tmp/
+
+# Python / build output
+.venv/
+build/

@@ -1,6 +1,6 @@
 # Final Project Build Plan
 
-This folder holds the integrated rover code for the final demonstration. Start from the lab implementations linked below. As components are integrated here, record how to run them and which firmware belongs on each board. Keep [the project log](../PROJECT_LOG.md) updated with design changes, problems, and measured results.
+This folder holds the integrated rover code for the final demonstration. How to upload, run, and test it: [README.md](README.md). Start from the lab implementations linked below. As components are integrated here, record how to run them and which firmware belongs on each board. Keep [the project log](../PROJECT_LOG.md) updated with design changes, problems, and measured results.
 
 ## Integration order
 

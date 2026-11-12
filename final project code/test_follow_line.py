@@ -1,0 +1,174 @@
+"""Checks for follow_line.py using drawn test images - no rover or camera needed.
+
+Run from this folder:  python -m unittest test_follow_line -v
+"""
+
+import socket
+import unittest
+from unittest import mock
+
+import cv2
+import numpy as np
+
+import follow_line as fl
+
+W, H = 320, 240
+BGR = {'red': (0, 0, 220), 'green': (0, 200, 0), 'blue': (220, 0, 0), 'yellow': (0, 220, 220)}
+
+
+def floor():
+    return np.full((H, W, 3), 130, np.uint8)   # plain gray floor
+
+
+def tape(img, color, x=W // 2, width=24):
+    cv2.rectangle(img, (x - width // 2, 0), (x + width // 2, H - 1), BGR[color], -1)
+    return img
+
+
+def hsv(img):
+    return cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+
+
+class TapeTests(unittest.TestCase):
+    def test_each_color_found(self):
+        for color in ('red', 'green', 'blue'):
+            with self.subTest(color=color):
+                _, c, _ = fl.find_tape(hsv(tape(floor(), color)), color, False)
+                self.assertIsNotNone(c)
+
+    def test_other_colors_ignored(self):
+        _, c, _ = fl.find_tape(hsv(tape(floor(), 'green')), 'red', False)
+        self.assertIsNone(c)
+
+    def test_red_across_hue_wrap(self):
+        img = floor()
+        cv2.rectangle(img, (150, 0), (170, H - 1), (60, 0, 220), -1)   # pinkish red, hue ~170+
+        _, c, _ = fl.find_tape(hsv(img), 'red', False)
+        self.assertIsNotNone(c)
+
+    def test_bare_floor_is_no_tape(self):
+        _, c, _ = fl.find_tape(hsv(floor()), 'blue', False)
+        self.assertIsNone(c)
+
+    def test_fork_takes_selected_branch(self):
+        img = tape(tape(floor(), 'red', x=80), 'blue', x=240)
+        mask, c, _ = fl.find_tape(hsv(img), 'blue', False)
+        x, _, w, _ = cv2.boundingRect(c)
+        self.assertGreater(x, W // 2)               # the blue (right) branch
+        err = fl.line_error((H, W, 3), mask, c)[0]
+        self.assertLess(err, 0)                      # line right of center -> negative (lab sign)
+
+    def test_error_sign_matches_lab(self):
+        img = tape(floor(), 'green', x=100)          # tape left of center
+        mask, c, _ = fl.find_tape(hsv(img), 'green', False)
+        self.assertGreater(fl.line_error((H, W, 3), mask, c)[0], 0)
+
+    def test_arrival_strip(self):
+        img = tape(floor(), 'green')
+        self.assertFalse(fl.detect_arrival(hsv(img)))
+        cv2.rectangle(img, (40, 100), (280, 140), BGR['yellow'], -1)
+        self.assertTrue(fl.detect_arrival(hsv(img)))
+
+    def test_trunk_then_commit(self):
+        black = [((0, 0, 0), (179, 255, 60))]
+        with mock.patch.object(fl, 'TRUNK_COLOR', black):
+            img = floor()
+            cv2.rectangle(img, (150, 0), (170, H - 1), (20, 20, 20), -1)   # black trunk
+            _, c, committed = fl.find_tape(hsv(img), 'green', False)
+            self.assertIsNotNone(c)
+            self.assertFalse(committed)
+            _, _, committed = fl.find_tape(hsv(tape(img, 'green', x=250)), 'green', False)
+            self.assertTrue(committed)
+
+
+class MarkerTests(unittest.TestCase):
+    def test_circle_classified(self):
+        for color in ('red', 'green', 'blue'):
+            with self.subTest(color=color):
+                img = floor()
+                cv2.circle(img, (160, 120), 40, BGR[color], -1)
+                found = fl.classify_marker(hsv(img))
+                self.assertIsNotNone(found)
+                self.assertEqual(found[0], color)
+
+    def test_square_and_strip_rejected(self):
+        img = floor()
+        cv2.rectangle(img, (100, 60), (220, 180), BGR['green'], -1)
+        self.assertIsNone(fl.classify_marker(hsv(img)))
+        self.assertIsNone(fl.classify_marker(hsv(tape(floor(), 'blue'))))
+
+    def test_small_circle_rejected(self):
+        img = floor()
+        cv2.circle(img, (160, 120), 8, BGR['red'], -1)
+        self.assertIsNone(fl.classify_marker(hsv(img)))
+
+
+class FakeVideo:
+    def __init__(self, frames):
+        self.frames = list(frames)
+
+    def read(self):
+        return (True, self.frames.pop(0)) if self.frames else (False, None)
+
+    def release(self):
+        pass
+
+
+class RouteStateTests(unittest.TestCase):
+    """Runs follow_line() on a scripted sequence of frames and checks what is sent."""
+
+    def run_route(self, frames, keys=None):
+        ours, theirs = socket.socketpair()
+        ours.setblocking(False)
+        theirs.setblocking(False)
+        keys = list(keys or [])
+        with mock.patch.object(cv2, 'VideoCapture', return_value=FakeVideo(frames)), \
+             mock.patch.object(cv2, 'imshow'), mock.patch.object(cv2, 'destroyAllWindows'), \
+             mock.patch.object(cv2, 'waitKey', side_effect=lambda *_: keys.pop(0) if keys else -1), \
+             mock.patch('builtins.print'):
+            result = fl.follow_line(ours, 'green')
+        sent = b""
+        while True:
+            try:
+                chunk = theirs.recv(65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            sent += chunk
+        ours.close()
+        theirs.close()
+        return result, sent.decode().split()
+
+    def test_full_route(self):
+        on = tape(floor(), 'green')
+        off = floor()
+        arrive = on.copy()
+        cv2.rectangle(arrive, (40, 100), (280, 140), BGR['yellow'], -1)
+        frames = [on] * 4 + [off] * 5 + [on] * 4 + [arrive] * 3 + [on] * 2
+        result, msgs = self.run_route(frames)
+        self.assertEqual(result, 'quit')                       # video ended
+        self.assertEqual(msgs[:3], ['STOP'] * 3)               # waits for 3 good frames
+        self.assertRegex(msgs[3], r'^-?\d+\.\d\d$')            # then drives
+        lost_at = msgs.index('LOST')
+        self.assertTrue(all(m.replace('.', '').lstrip('-').isdigit() for m in msgs[3:lost_at]))
+        self.assertEqual(lost_at, 4 + 4)                       # 4 dropout frames keep steering, 5th -> LOST
+        after_lost = msgs[lost_at + 1:]
+        self.assertEqual(after_lost[:3], ['STOP'] * 3)         # stopped until tape seen 3 frames
+        self.assertIn('ARRIVED', msgs)
+        arrived_at = msgs.index('ARRIVED')
+        self.assertTrue(all(m == 'STOP' for m in msgs[arrived_at + 1:]))  # stays stopped
+        self.assertEqual(msgs[-1], 'STOP')
+
+    def test_no_tape_never_drives(self):
+        _, msgs = self.run_route([floor()] * 10)
+        self.assertTrue(all(m == 'STOP' for m in msgs))
+
+    def test_quit_key_stops(self):
+        result, msgs = self.run_route([tape(floor(), 'green')] * 10, keys=[-1] * 5 + [ord('q')])
+        self.assertEqual(result, 'quit')
+        self.assertEqual(msgs[-1], 'STOP')
+
+
+if __name__ == '__main__':
+    unittest.main()
