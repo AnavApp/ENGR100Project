@@ -1,7 +1,7 @@
 // Front (marker-facing) camera for the supply rover.
 // Copy of the lab esp32_video sketch with only two changes:
 //   1. its own IP address (.228), so it does not clash with the downward camera (.227)
-//   2. Wi-Fi name/password read from secrets.h (git-ignored)
+//   2. Wi-Fi name/password read from secrets.h in this folder
 // It is not wired to the Nano; it only streams video at http://192.168.50.228/stream
 
 #include "esp_camera.h"
@@ -12,7 +12,7 @@
 #include "camera_pins.h"
 #define port 5005
 
-#include "secrets.h"  // copy secrets.h.example to secrets.h and fill it in
+#include "secrets.h"  // Wi-Fi name and password
 const char *ssid_STA = WIFI_SSID;
 const char *password_STA = WIFI_PASSWORD;
 

@@ -171,5 +171,16 @@ Format: Date / subsystem / observed symptom / suspected cause / change tried / o
 - **Suspected cause:** The lab template put credentials in the source.
 - **Change tried:** The sketches now read the network name and password from `secrets.h`, which git ignores. A `secrets.h.example` file is committed instead.
 - **Observed result:** `git check-ignore` confirms both `secrets.h` files are ignored. Copies of the password remain in older commits.
+- **Keep or revert:** Partly reverted on 2026-11-16 (see D17): the password stays in `secrets.h`, but `secrets.h` is now committed.
+- **Link:** `.gitignore`; `final project code/pid_esp32/secrets.h`
+
+### D17. Wi-Fi credentials committed so labmates can compile
+- **Date:** 2026-11-16
+- **Subsystem:** ESP32 firmware / repository
+- **Observed symptom:** With `secrets.h` git-ignored, labmates who pulled the repo did not get the Wi-Fi settings, and the ESP32 sketches would not compile until each person created the file by hand.
+- **Suspected cause:** D16 kept the credentials out of the repository.
+- **Change tried:** Removed `secrets.h` from `.gitignore` and committed the `secrets.h` files with the lab network name and password. Removed the `secrets.h.example` files. The repository is public, so anyone can read the lab network password; it was already visible in the older lab sketches.
+- **Observed result:** After pulling, the sketches have their `secrets.h` with no extra setup (not yet confirmed by a labmate's compile).
 - **Keep or revert:** Keep
-- **Link:** `.gitignore`; `final project code/pid_esp32/secrets.h.example`
+- **Link:** `final project code/pid_esp32/secrets.h`, `final project code/marker_cam_esp32/secrets.h`
+

@@ -6,8 +6,7 @@
 #include "camera_pins.h"
 #define port 5005
 
-// Wi-Fi name and password live in secrets.h (git-ignored).
-// Copy secrets.h.example to secrets.h and fill it in.
+// Wi-Fi name and password live in secrets.h in this folder.
 #include "secrets.h"
 const char *ssid_STA = WIFI_SSID;
 const char *password_STA = WIFI_PASSWORD;

@@ -8,9 +8,6 @@ __pycache__/
 # macOS junk
 .DS_Store
 
-# Wi-Fi credentials (copy secrets.h.example to secrets.h in each sketch folder)
-**/secrets.h
-
 # Rover run logs, debug frames, tuner backups
 project/logs/
 *.toml.bak

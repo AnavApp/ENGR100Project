@@ -5,7 +5,7 @@
 // Streams at http://<ip>/stream. It has no command server and is not wired to
 // the Nano, so it cannot move the rover. Serial is only for USB debugging.
 //
-// Before compiling: copy secrets.h.example to secrets.h and fill it in.
+// Wi-Fi name and password: secrets.h in this folder.
 
 #include "esp_camera.h"
 #include <WiFi.h>

@@ -11,11 +11,11 @@ This folder is the team's working line-following lab code (`line_follow/partB_li
 | `follow_line.py` | Tape detection, line fit, error formula, `angle_weight = 65`, display | Red/green/blue route choice; stops and beeps when the tape is lost; follows only the chosen color at a fork; stops at the arrival strip; reads the ESP32's replies (the lab never did, so the connection could stall after several minutes) |
 | `pid_esp32/` | PID and gains (`K_P 0.75`, `K_D 0.15`), speeds, message format | Passes `LOST` / `ARRIVED` to the Nano; treats unreadable messages as STOP (they used to mean "drive straight"); clears the PID memory after every stop; Wi-Fi password moved to `secrets.h` |
 | `pid_receive_arduino/` | Motor pins, motor functions, message parsing | Two obstacle sensors (A0/A1, A2/A3) stop the rover with a tone; buzzer on D12; stops if messages stop arriving for 0.5 s; stops on unreadable messages |
-| `marker_cam_esp32/` | The lab `esp32_video` sketch | IP changed to `.228` for the front camera; Wi-Fi password in `secrets.h` |
+| `marker_cam_esp32/` | The lab `esp32_video` sketch | IP changed to `.228` for the front camera; Wi-Fi password moved to `secrets.h` |
 
 ## Before uploading
 
-Each ESP32 folder needs a `secrets.h` (git-ignored). Copy `secrets.h.example` to `secrets.h` and fill it in.
+The lab Wi-Fi name and password are in `secrets.h` in each ESP32 folder, so the sketches compile straight after pulling. Edit those files if you use a different network.
 
 | Upload | To |
 |---|---|

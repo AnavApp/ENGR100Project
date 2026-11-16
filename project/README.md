@@ -18,7 +18,7 @@ New code for the color-guided supply rover. The lab folders (`line_follow/`, `wi
 
 ## One-time setup
 
-1. **Wi-Fi credentials.** Each ESP32 sketch folder needs a `secrets.h`. Copy `secrets.h.example` to `secrets.h` and fill it in. `secrets.h` is git-ignored.
+1. **Wi-Fi credentials.** The lab Wi-Fi name and password are in `secrets.h` in each ESP32 sketch folder.
 2. **Arduino IDE boards.** Nano: *Arduino Nano*, processor *ATmega328P* (or *ATmega328P (Old Bootloader)* if uploads fail with "not in sync"; clones may also need the CH340 USB driver). ESP32-CAM: *AI Thinker ESP32-CAM*.
 3. **Wiring** (power per the 2026-11-12 update: logic from the Nano 5 V rail, common ground):
 

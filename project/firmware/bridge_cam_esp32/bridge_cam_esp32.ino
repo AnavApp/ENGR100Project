@@ -12,7 +12,7 @@
 // Serial (U0TXD/U0RXD) is the Nano's command line. Do not add debug prints
 // after setup(): the Nano would reject them and stop.
 //
-// Before compiling: copy secrets.h.example to secrets.h and fill it in.
+// Wi-Fi name and password: secrets.h in this folder.
 // While flashing: unplug the Nano TX -> ESP32 RX wire.
 
 #include "esp_camera.h"
