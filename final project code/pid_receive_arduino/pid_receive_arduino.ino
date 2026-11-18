@@ -23,7 +23,7 @@ int topspeed = 255;
 // Passive piezo buzzer: marked + leg to this pin, other leg to GND
 #define BUZZER_PIN 12
 
-const int STOP_CM = 15;                  // obstacle closer than this: stop
+const int STOP_CM = 15;                  // obstacle at or closer than this: stop
 const int CLEAR_CM = 20;                 // must read farther than this to clear
 const unsigned long CLEAR_HOLD_MS = 500; // ...for this long before driving again
 const unsigned long WATCHDOG_MS = 500;   // no message for this long while moving: stop
@@ -47,6 +47,7 @@ const int RIGHT_BOOST = 60;
 
 bool carMoving = false;
 bool obstacleLatched = false;
+bool reverseInhibited = false;
 unsigned long clearSinceMs = 0;
 unsigned long lastCommandMs = 0;
 
@@ -136,19 +137,29 @@ int median3(int a, int b, int c) {
 }
 
 // Pings one sensor at a time (so they cannot hear each other's echo).
+void setTone(unsigned int hz);
+
 void sonarUpdate() {
   if (millis() - lastPingMs < SONAR_PERIOD_MS) {
     return;
   }
   lastPingMs = millis();
   uint8_t s = nextSensor;
-  sonarCm[s][sonarIdx[s]] = (s == 0) ? pingCm(TRIG1, ECHO1) : pingCm(TRIG2, ECHO2);
+  int cm = (s == 0) ? pingCm(TRIG1, ECHO1) : pingCm(TRIG2, ECHO2);
+  sonarCm[s][sonarIdx[s]] = cm;
+  if (cm <= STOP_CM) {
+    stopcar();
+    obstacleLatched = true;
+    reverseInhibited = true;
+    clearSinceMs = 0;
+    setTone(OBSTACLE_HZ);
+  }
   sonarIdx[s] = (sonarIdx[s] + 1) % 3;
   nextSensor = 1 - s;
 }
 
 // Nearest distance seen by either sensor, using the median of each sensor's
-// last 3 readings so one bad reading cannot stop the rover.
+// last 3 readings to confirm clearance after a stop.
 int nearestCm() {
   int d1 = median3(sonarCm[0][0], sonarCm[0][1], sonarCm[0][2]);
   int d2 = median3(sonarCm[1][0], sonarCm[1][1], sonarCm[1][2]);
@@ -160,15 +171,10 @@ int nearestCm() {
 // moves again when the laptop sends a new drive command, which it only does
 // when it can see the tape.
 void obstacleUpdate() {
-  int cm = nearestCm();
   if (!obstacleLatched) {
-    if (cm < STOP_CM) {
-      stopcar();
-      obstacleLatched = true;
-      clearSinceMs = 0;
-    }
     return;
   }
+  int cm = nearestCm();
   if (cm > CLEAR_CM) {
     if (clearSinceMs == 0) {
       clearSinceMs = millis();
@@ -247,7 +253,6 @@ void setup() {
   pinMode (11, OUTPUT);
 
   Serial.begin(115200);
-  Serial.setTimeout(50);   // don't wait up to 1 s on a half-received line
 
   stopcar();
 
@@ -296,66 +301,94 @@ void process_direction(char direction) {
   }
 }
 
-void loop() {
-  // Put your main code here, to run repeatedly:
-  while (Serial.available()) {
-    String pid_command = Serial.readStringUntil('\n');
-    pid_command.trim(); // Remove "\n" endline character
-    if (pid_command.length() == 0) {
-      continue;          // blank line: ignore
-    }
-
-    // If STOP received, then stop the car motors
-    if (pid_command == "STOP") {
-      stopcar();
-      lastCommandMs = millis();
-      continue;
-    }
-
-    // Tape lost: stop and beep. The laptop keeps sending STOP until it sees the tape again.
-    if (pid_command == "LOST") {
-      stopcar();
-      beep(LOST_HZ, 200, 200, 3);
-      lastCommandMs = millis();
-      continue;
-    }
-
-    // Destination reached: stop and beep.
-    if (pid_command == "ARRIVED") {
-      stopcar();
-      beep(ARRIVED_HZ, 100, 100, 2);
-      lastCommandMs = millis();
-      continue;
-    }
-
-    // Parse into left/right speeds and direction
-    int firstCommaIndex = pid_command.indexOf(',');
-    int secondCommaIndex = pid_command.indexOf(',', firstCommaIndex + 1);
-
-    // Process both motor direction and speed
-    if (firstCommaIndex > 0 && secondCommaIndex > firstCommaIndex) {
-      int leftSpeed = pid_command.substring(0, firstCommaIndex).toInt();
-      int rightSpeed = pid_command.substring(firstCommaIndex + 1).toInt();
-      char direction = pid_command.substring(secondCommaIndex + 1)[0];
-      lastCommandMs = millis();
-
-      // Something in the way: ignore drive commands until it has cleared
-      if (obstacleLatched) {
-        stopcar();
-        continue;
-      }
-
-      // Process motor direction
-      process_direction(direction);
-      Set_Speed(leftSpeed, rightSpeed);
-    } else {
-      // Unreadable message (for example ESP32 start-up text): stop to be safe
-      stopcar();
-    }
+void processCommand(String pid_command) {
+  pid_command.trim();
+  if (pid_command.length() == 0) {
+    return;
   }
 
+  // If STOP received, then stop the car motors
+  if (pid_command == "STOP") {
+    stopcar();
+    lastCommandMs = millis();
+    return;
+  }
+
+  // Tape lost: stop and beep. The laptop keeps sending STOP until it sees the tape again.
+  if (pid_command == "LOST") {
+    stopcar();
+    beep(LOST_HZ, 200, 200, 3);
+    lastCommandMs = millis();
+    return;
+  }
+
+  // Destination reached: stop and beep.
+  if (pid_command == "ARRIVED") {
+    stopcar();
+    beep(ARRIVED_HZ, 100, 100, 2);
+    lastCommandMs = millis();
+    return;
+  }
+
+  // Parse into left/right speeds and direction
+  int firstCommaIndex = pid_command.indexOf(',');
+  int secondCommaIndex = pid_command.indexOf(',', firstCommaIndex + 1);
+
+  // Process both motor direction and speed
+  if (firstCommaIndex > 0 && secondCommaIndex > firstCommaIndex) {
+    int leftSpeed = pid_command.substring(0, firstCommaIndex).toInt();
+    int rightSpeed = pid_command.substring(firstCommaIndex + 1).toInt();
+    char direction = pid_command.substring(secondCommaIndex + 1)[0];
+    lastCommandMs = millis();
+
+    // Something in the way: ignore drive commands until it has cleared
+    if (obstacleLatched || (direction == BACK && reverseInhibited)) {
+      stopcar();
+      return;
+    }
+
+    if (direction != FORWARD && direction != LEFT && direction != RIGHT && direction != BACK) {
+      stopcar();
+      return;
+    }
+    if (direction != BACK && (leftSpeed > 0 || rightSpeed > 0)) {
+      reverseInhibited = false;
+    }
+
+    // Process motor direction
+    process_direction(direction);
+    Set_Speed(leftSpeed, rightSpeed);
+  } else {
+    // Unreadable message (for example ESP32 start-up text): stop to be safe
+    stopcar();
+  }
+}
+
+void loop() {
   sonarUpdate();
   obstacleUpdate();
   watchdogUpdate();
+
+  // Read a bounded number of bytes per pass. A partial command or a busy
+  // serial link must not block sonar, the buzzer, or the watchdog.
+  static char message[48];
+  static uint8_t length = 0;
+  static bool tooLong = false;
+  for (uint8_t i = 0; i < sizeof(message) && Serial.available(); i++) {
+    char ch = Serial.read();
+    if (ch == '\n') {
+      if (!tooLong) {
+        message[length] = '\0';
+        processCommand(String(message));
+      }
+      length = 0;
+      tooLong = false;
+    } else if (length < sizeof(message) - 1) {
+      message[length++] = ch;
+    } else {
+      tooLong = true;
+      stopcar();
+    }
+  }
   buzzerUpdate();
 }

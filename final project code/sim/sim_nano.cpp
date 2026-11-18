@@ -63,9 +63,25 @@ int main() {
   dist(1, 12); drive(240); CHECK(g_pwm[5] == 0 && obstacleLatched);
   dist(1, 999); drive(900); CHECK(g_pwm[5] == 100);
 
-  // One bad reading does not stop the rover (median of 3)
-  dist(1, 5); drive(31); dist(1, 999); drive(300);
-  CHECK(!obstacleLatched); CHECK(g_pwm[5] == 100);
+  // The first close reading stops and starts the tone on that same loop.
+  // A partial drive command must not prevent the next sonar sample.
+  while (nextSensor != 0 || g_millis - lastPingMs < SONAR_PERIOD_MS - 1) run(1);
+  dist(1, STOP_CM);
+  send("100,");
+  run(1);
+  CHECK(obstacleLatched && g_pwm[5] == 0 && g_pwm[6] == 0 && g_tone_hz == OBSTACLE_HZ);
+  send("100,w\n"); run(1);
+  dist(1, 999);
+  run(700);
+  CHECK(!obstacleLatched);
+  send("100,80,s\n"); run(1);
+  CHECK(g_pwm[5] == 0 && g_pwm[6] == 0);  // no retrace after an obstacle stop
+  send("100,80,a\n"); run(1);
+  send("LOST\n100,80,s\n"); run(1);
+  CHECK(g_pwm[5] == 100 && g_pwm[6] == 80 + RIGHT_BOOST);
+  CHECK(g_pin[7] == LOW && g_pin[8] == HIGH && g_pin[9] == HIGH && g_pin[11] == LOW);
+  send("STOP\n"); run(1);
+  CHECK(g_pwm[5] == 0 && g_pwm[6] == 0);
 
   // Something between 15 and 20 cm while clearing keeps it latched (hysteresis)
   dist(1, 10); drive(240); CHECK(obstacleLatched);

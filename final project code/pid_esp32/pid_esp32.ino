@@ -194,13 +194,60 @@ void setup() {
   Serial.println("Camera server started.");
 }
 
+// The baseline follower holds the last wheel pair during a brief tape dropout.
+// Retracing reverses that same pair for the elapsed time since the last sighting.
+const unsigned long MAX_RETRACE_MS = 350;
+const unsigned long HOLD_FRESH_MS = 200;
+unsigned long lastTapeMs = 0;
+unsigned long lastMotionMs = 0;
+unsigned long reverseStartedMs = 0;
+unsigned long reverseDurationMs = 0;
+bool canHold = false;
+bool holding = false;
+String heldLeft, heldRight, heldDirection;
+
+void stop_motion(const String &command) {
+  Serial.println(command);
+  reset_pid();
+  canHold = false;
+  holding = false;
+  reverseDurationMs = 0;
+}
+
 void loop() {
   // Put your main code here, to run repeatedly:
   WiFiClient client = server.available();           // Listen for incoming clients
   if (client) {                                     // If you get a client,
+    char message[32];
+    size_t length = 0;
+    bool overflow = false;
     while (client.connected()) {                    // Loop while the client's connected
+      if (reverseDurationMs && millis() - reverseStartedMs >= reverseDurationMs) {
+        stop_motion("STOP");
+      }
+      if (holding && (millis() - lastMotionMs > HOLD_FRESH_MS ||
+                      millis() - lastTapeMs > MAX_RETRACE_MS)) {
+        stop_motion("STOP");
+      }
       if (client.available()) {                     // If there's bytes to read from the client, get input
-        String raw_input = client.readStringUntil('\n'); // read in until newline character
+        int ch = client.read();
+        if (ch < 0) {
+          continue;
+        }
+        if (ch != '\n') {
+          if (length < sizeof(message) - 1) {
+            message[length++] = char(ch);
+          } else if (!overflow) {
+            overflow = true;
+            stop_motion("STOP");
+          }
+          continue;
+        }
+
+        message[length] = '\0';
+        String raw_input = overflow ? String() : String(message);
+        length = 0;
+        overflow = false;
         raw_input.trim();
 
         // Stop commands from the laptop, passed to the Nano unchanged:
@@ -208,16 +255,41 @@ void loop() {
         //   LOST    - tape just lost: stop + line-lost beep
         //   ARRIVED - destination reached: stop + arrival beep
         if (raw_input == "STOP" || raw_input == "LOST" || raw_input == "ARRIVED") {
-          Serial.println(raw_input);
-          reset_pid();
+          stop_motion(raw_input);
+          continue;
+        }
+
+        if (raw_input == "HOLD" && canHold && millis() - lastMotionMs <= HOLD_FRESH_MS
+            && millis() - lastTapeMs < MAX_RETRACE_MS) {
+          Serial.println(heldLeft + "," + heldRight + "," + heldDirection);
+          lastMotionMs = millis();
+          holding = true;
+          continue;
+        }
+
+        if (raw_input == "RETRACE") {
+          const unsigned long now = millis();
+          const unsigned long duration = now - lastTapeMs;
+          const bool canRetrace = holding && now - lastMotionMs <= HOLD_FRESH_MS
+                                  && duration > 0 && duration <= MAX_RETRACE_MS;
+          stop_motion("LOST");
+          if (canRetrace) {
+            reverseStartedMs = now;
+            reverseDurationMs = duration;
+            Serial.println(heldLeft + "," + heldRight + ",s");
+          }
           continue;
         }
 
         // Anything that is not a number would make toFloat() return 0, which
         // means "drive straight". Treat it as STOP instead.
         if (!is_number(raw_input)) {
-          Serial.println("STOP");
-          reset_pid();
+          stop_motion("STOP");
+          continue;
+        }
+
+        if (reverseDurationMs) {
+          stop_motion("STOP");
           continue;
         }
 
@@ -233,13 +305,18 @@ void loop() {
 
         char direction = determine_direction(cte); // determine how to shift the car's movement based on CTE
 
-        String pid_cmd = String(left_side_speed) + "," + String(right_side_speed) + "," + String(direction);
+        heldLeft = String(left_side_speed);
+        heldRight = String(right_side_speed);
+        heldDirection = String(direction);
+        lastTapeMs = lastMotionMs = millis();
+        canHold = true;
+        holding = false;
+        String pid_cmd = heldLeft + "," + heldRight + "," + heldDirection;
         Serial.println(pid_cmd); // send PID values to Arduino Nano
         client.println(pid_cmd); // send PID values back to laptop for debugging
       }
     }
-    Serial.println("STOP");
-    reset_pid();
+    stop_motion("STOP");
     client.stop();                                  // Stop the client connecting.
     Serial.println("Client Disconnected.");
   }

@@ -38,6 +38,34 @@ python follow_line.py --no-marker-cam  # pick with r/g/b keys in the window
 
 Keys in the video windows: `r`/`g`/`b` choose a route, `n` starts a new delivery after arriving, `q` stops and quits.
 
+### Downward camera and obstacle stop only
+
+Upload the current `pid_esp32` and `pid_receive_arduino` sketches before running this
+standalone follower. On ENGR100-400, from this folder:
+
+```bash
+python basic_follow.py --color orange
+python basic_follow.py --color orange --allow-retrace
+```
+
+Test with the wheels lifted first. Use `--allow-retrace` only on a supervised course
+with known rear clearance. The two ultrasonic sensors face forward. Press `q` in
+the tape-mask window to stop and quit.
+
+The follower holds its last steering command through up to 200 ms of missing tape.
+With retracing enabled, the ESP32 then reverses the two last commanded wheel speeds
+for the time driven since the last sighting, up to 350 ms. The ESP32 ends the pulse
+on its own and the laptop cancels it early on a new tape sighting. Without the flag,
+tape loss stops and beeps. Three consecutive detections are needed to drive again.
+Retracing is approximate because the rover has no wheel position feedback.
+
+Either sonar reading at 15 cm or closer cuts motor PWM and starts the continuous
+tone on that reading. The sensors alternate, so each is sampled about every 60 ms.
+The latch clears after both filtered distances are above 20 cm for 500 ms.
+Test with a box at sensor height from the left, center, and right, then measure the
+final bumper gap on a slow floor run. Verify that a brief tape gap does not trigger
+reversal and that a sustained loss gives at most one reverse pulse per loss.
+
 ### Trial log
 
 After each delivery the terminal asks whether it counts as a success (Enter accepts the suggestion: yes if the rover reached the arrival strip, no otherwise) and asks for notes, such as obstacle stops or a wrong branch. Each delivery adds one row to `trial_logs/trials.csv`:
