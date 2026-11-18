@@ -20,8 +20,12 @@ int main() {
 
   // Lab behaviour unchanged: ESP32 PID format drives both sides forward
   send("120.00,80.00,a\r\n"); run(5);
-  CHECK(g_pwm[5] == 120 && g_pwm[6] == 80);
+  CHECK(g_pwm[5] == 120 && g_pwm[6] == 80 + RIGHT_BOOST);   // right side gets its boost
   CHECK(g_pin[7] == HIGH && g_pin[8] == LOW && g_pin[9] == LOW && g_pin[11] == HIGH);
+
+  // Right boost: 0 stays stopped, high values capped at 255
+  send("100.00,0.00,w\r\n"); run(5); CHECK(g_pwm[5] == 100 && g_pwm[6] == 0);
+  send("100.00,250.00,w\r\n"); run(5); CHECK(g_pwm[6] == 255);
 
   // STOP still works
   send("STOP\r\n"); run(5); CHECK(g_pwm[5] == 0 && g_pwm[6] == 0);

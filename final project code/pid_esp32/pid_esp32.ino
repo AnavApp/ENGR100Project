@@ -1,5 +1,14 @@
 #include "esp_camera.h"
 #include <WiFi.h>
+#include "soc/soc.h"            // for turning off the brownout reset
+#include "soc/rtc_cntl_reg.h"
+
+// Power workarounds (2026-11-18): this camera froze/restarted mid-run while the
+// motors were running, most likely from voltage dips on the shared Nano 5 V rail.
+// No power bank or spare wiring was available, so reduce the camera's current
+// spikes and stop it from restarting on short dips. Set either to 0 to undo.
+#define DISABLE_BROWNOUT_RESET 1   // ride through short voltage dips instead of restarting
+#define LOWER_WIFI_TX_POWER 1      // smaller current spikes when transmitting
 
 // Select camera model
 #define CAMERA_MODEL_AI_THINKER // Has PSRAM
@@ -22,7 +31,7 @@ void startCameraServer();
 // define PID control constants
 #define K_P 0.75
 #define K_I 0.00
-#define K_D 0.15
+#define K_D 0.10
 #define BASE_SPEED 100
 #define TOP_SPEED 255
 #define INFLECTION_POINT 30.0
@@ -102,6 +111,10 @@ void WiFiSetup() {
 
   server.begin(port);
   WiFi.setAutoReconnect(true);
+
+#if LOWER_WIFI_TX_POWER
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // default is 19.5 dBm; the router is in the same room
+#endif
 }
 
 // PID memory. Kept outside pid_control() so it can be cleared whenever the
@@ -163,6 +176,9 @@ char determine_direction(float cte) {
 }
 
 void setup() {
+#if DISABLE_BROWNOUT_RESET
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);  // must be first: turn off the brownout reset
+#endif
   // Put your setup code here, to run once:
   Serial.begin(115200);
 

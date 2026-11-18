@@ -20,15 +20,24 @@ Messages sent to the ESP32 (one per line):
 
 Run:  python follow_line.py                  (pick the route with the marker camera)
       python follow_line.py --color green    (skip the marker)
-      python follow_line.py --color orange   (the lab's original tape settings)
+      python follow_line.py --color orange   (orange tape; calibrate with hsv_tuner.py)
 Keys (in a video window): r/g/b pick a route, n new delivery after arriving, q quit.
+
+Trial log: after each delivery the terminal asks whether it counts as a
+success and for notes, then adds one row to trial_logs/trials.csv.
+      python follow_line.py --payload "200 g gauze" --course "full course, room 1500"
+      python follow_line.py --no-log      (practice runs, nothing saved)
 """
 
 import argparse
+import csv
 import cv2
+import os
+import subprocess
 import socket
 import numpy as np
 import time
+from datetime import datetime
 
 LINE_FOLLOW_IP = '192.168.50.227'   # downward camera + PID ESP32 (pid_esp32)
 MARKER_CAM_IP = '192.168.50.228'    # front camera (marker_cam_esp32)
@@ -37,7 +46,11 @@ TCP_PORT = 5005
 line_follow_url = 'http://' + LINE_FOLLOW_IP + '/stream'
 marker_url = 'http://' + MARKER_CAM_IP + '/stream'
 
-angle_weight = 65   # lab value
+# The front camera is mounted upside down; turn its picture the right way up.
+# (Do not do this for the downward camera: the lab steering was tuned on its raw picture.)
+MARKER_CAM_ROTATE_180 = True
+
+angle_weight = 0    # lab value from commit 89b5aab ("line following successfully implemented")
 
 # ---------------------------------------------------------------- colors (HSV)
 # OpenCV hue runs 0-179. Red sits at both ends, so it needs two ranges.
@@ -46,7 +59,11 @@ TAPE_COLORS = {
     'red':   [((0, 120, 70), (8, 255, 255)), ((170, 120, 70), (179, 255, 255))],
     'green': [((40, 80, 50), (85, 255, 255))],
     'blue':  [((95, 120, 50), (130, 255, 255))],
-    'orange': [((0, 0, 20), (70, 255, 255))],   # the lab's low_orange / high_orange
+    # Orange: starting guess - calibrate with hsv_tuner.py. The lab's range
+    # (orange_lab) has S low = 0, so it also matches gray, beige and white floor;
+    # then the rover never notices it has left the tape.
+    'orange': [((0, 10, 100), (49, 255, 255))],   # calibrated with hsv_tuner.py, 2026-11-18
+    'orange_lab': [((0, 0, 20), (70, 255, 255))],   # the lab's low_orange / high_orange
 }
 
 # Destination circles shown to the front camera. Same ranges as the tape by
@@ -63,6 +80,7 @@ ARRIVAL_COLOR = [((20, 100, 100), (35, 255, 255))]
 
 # ------------------------------------------------------------------ thresholds
 MIN_LINE_AREA = 400          # px; smaller blobs are noise, not tape
+MAX_LINE_FRACTION = 0.5      # a 'tape' blob covering more than this share of the view is floor, not tape
 LOST_FRAMES = 5              # this many frames with no tape -> LOST (stop + beep)
 REACQUIRE_FRAMES = 3         # this many frames with tape -> drive again
 FORK_SWITCH_AREA = 1500      # px of selected color needed to leave the trunk
@@ -74,10 +92,32 @@ MARKER_MIN_FILL = 0.8        # share of its enclosing circle the shape fills (sq
 MARKER_STABLE_FRAMES = 8     # same color this many frames in a row -> selected
 
 DRAW_COLORS = {'red': (0, 0, 255), 'green': (0, 255, 0), 'blue': (255, 0, 0),
-               'orange': (0, 165, 255)}
+               'orange': (0, 165, 255), 'orange_lab': (0, 165, 255)}
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TRIAL_LOG = os.path.join(HERE, 'trial_logs', 'trials.csv')
+TRIAL_FIELDS = ['trial', 'date', 'start_time', 'commit', 'route', 'payload', 'course',
+                'ended_by', 'time_to_arrival_s', 'run_time_s', 'tape_lost_count',
+                'success', 'notes']
 
 
 # ===================================================================== network
+
+STREAM_TIMEOUT_MS = 3000     # give up on a camera that sends nothing for this long
+
+
+def open_stream(url):
+    """Open an ESP32-CAM stream that gives up after STREAM_TIMEOUT_MS of silence.
+
+    OpenCV's default waits 30 s when a camera freezes or resets.
+    """
+    params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, STREAM_TIMEOUT_MS,
+              cv2.CAP_PROP_READ_TIMEOUT_MSEC, STREAM_TIMEOUT_MS]
+    try:
+        return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+    except (cv2.error, TypeError):
+        return cv2.VideoCapture(url)
+
 
 def socket_setup():
     line_follow_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -148,7 +188,8 @@ def find_tape(hsv, color, committed):
     best = None
     if contours:
         best = max(contours, key=cv2.contourArea)
-        if cv2.contourArea(best) < MIN_LINE_AREA:
+        area = cv2.contourArea(best)
+        if area < MIN_LINE_AREA or area > MAX_LINE_FRACTION * mask.shape[0] * mask.shape[1]:
             best = None
     return mask, best, committed
 
@@ -237,7 +278,7 @@ def select_destination(sock, use_camera=True):
 
     Keeps sending STOP so the rover stays still. Returns the color, or None to quit.
     """
-    cap = cv2.VideoCapture(marker_url) if use_camera else None
+    cap = open_stream(marker_url) if use_camera else None
     camera_ok = cap is not None and cap.isOpened()
     if use_camera and not camera_ok:
         print(f"Marker camera not available at {marker_url}; press r, g or b in the window.")
@@ -255,6 +296,8 @@ def select_destination(sock, use_camera=True):
             if not ret:
                 print("Couldn't read marker camera frame; press r, g or b in the window.")
                 camera_ok = False
+            elif MARKER_CAM_ROTATE_180:
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
         if camera_ok:
             frame = cv2.GaussianBlur(frame, (5, 5), 0)
             found = classify_marker(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
@@ -290,9 +333,16 @@ def select_destination(sock, use_camera=True):
 
 # ============================================================ follow the route
 
-def follow_line(sock, color):
-    """Follow the selected tape color until arrival. Returns 'again' or 'quit'."""
-    vid = cv2.VideoCapture(line_follow_url)
+def follow_line(sock, color, stats=None):
+    """Follow the selected tape color until arrival. Returns 'again' or 'quit'.
+
+    If a dict is passed as stats, it is filled in for the trial log.
+    """
+    if stats is None:
+        stats = {}
+    stats.update(run_start=time.time(), drive_start=None, arrived_at=None,
+                 ended_at=None, lost_count=0, ended_by="QUIT")
+    vid = open_stream(line_follow_url)
 
     state = "WAITING"          # WAITING -> FOLLOWING -> LINE_LOST / ARRIVED
     committed = False          # passed the fork onto the selected color
@@ -310,8 +360,10 @@ def follow_line(sock, color):
             # Capture current frame from ESP32
             ret, frame = vid.read()
             if not ret:
-                print("Couldn't read frame. Killing program.")
+                print("Lost the downward camera stream (camera froze or restarted?). Stopping.")
                 send(sock, "STOP")
+                if stats["arrived_at"] is None:
+                    stats["ended_by"] = "CAMERA_LOST"
                 return "quit"
 
             # Update FPS
@@ -345,6 +397,8 @@ def follow_line(sock, color):
             elif state == "FOLLOWING" and arrival_streak >= ARRIVAL_FRAMES:
                 send(sock, "ARRIVED")
                 state = "ARRIVED"
+                stats["arrived_at"] = time.time()
+                stats["ended_by"] = "ARRIVED"
                 print(f"Arrived at the {color} destination. Press n for a new delivery, q to quit.")
 
             elif state == "FOLLOWING":
@@ -378,6 +432,7 @@ def follow_line(sock, color):
                 elif bad >= LOST_FRAMES:
                     send(sock, "LOST")
                     state = "LINE_LOST"
+                    stats["lost_count"] += 1
                     print("Tape lost: stopped. Waiting to see the tape again.")
                 elif last_error_msg is not None:
                     # Short dropout (a frame or two): keep steering as before
@@ -390,6 +445,8 @@ def follow_line(sock, color):
                 if good >= REACQUIRE_FRAMES:
                     state = "FOLLOWING"
                     last_error_msg = None
+                    if stats["drive_start"] is None:
+                        stats["drive_start"] = time.time()
                     print(f"Following {color} tape.")
 
             # Status text
@@ -418,9 +475,91 @@ def follow_line(sock, color):
             if key == ord('n') and state == "ARRIVED":
                 return "again"
     finally:
+        stats["ended_at"] = time.time()
         vid.release()
         cv2.destroyAllWindows()
         cv2.waitKey(1)
+
+
+# ================================================================ trial log
+
+def current_commit():
+    """Short git commit of this code, with '-modified' if this folder has uncommitted edits."""
+    try:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE,
+                                capture_output=True, text=True, timeout=5).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "."], cwd=HERE,
+                               capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if not commit:
+        return "unknown"
+    return commit + ("-modified" if dirty else "")
+
+
+def read_trials(path=TRIAL_LOG):
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def ask(prompt, default=""):
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        return default
+
+
+def log_trial(stats, color, payload="", course="", interactive=True, path=TRIAL_LOG):
+    """Ask the operator for the result and append one row to the trial log."""
+    trials = read_trials(path)
+    number = len(trials) + 1
+    arrived = stats.get("arrived_at") is not None
+
+    success, notes = ("yes" if arrived else "no"), ""
+    if interactive:
+        print(f"\n--- Trial {number}: {color} route, ended by {stats['ended_by']} ---")
+        hint = "Y/n" if arrived else "y/N"
+        answer = ask(f"Count as a successful delivery (right branch, stopped at the right station)? [{hint}] ").lower()
+        if answer in ("y", "yes"):
+            success = "yes"
+        elif answer in ("n", "no"):
+            success = "no"
+        notes = ask("Notes (obstacle stops, wrong branch, payload, anything odd; Enter to skip): ")
+
+    start = stats.get("run_start") or time.time()
+    end = stats.get("ended_at") or time.time()
+    to_arrival = ""
+    if arrived and stats.get("drive_start"):
+        to_arrival = f"{stats['arrived_at'] - stats['drive_start']:.1f}"
+    row = {
+        "trial": number,
+        "date": datetime.fromtimestamp(start).strftime("%Y-%m-%d"),
+        "start_time": datetime.fromtimestamp(start).strftime("%H:%M:%S"),
+        "commit": current_commit(),
+        "route": color,
+        "payload": payload,
+        "course": course,
+        "ended_by": stats.get("ended_by", ""),
+        "time_to_arrival_s": to_arrival,
+        "run_time_s": f"{end - start:.1f}",
+        "tape_lost_count": stats.get("lost_count", 0),
+        "success": success,
+        "notes": notes,
+    }
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    new_file = not os.path.exists(path)
+    with open(path, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=TRIAL_FIELDS)
+        if new_file:
+            writer.writeheader()
+        writer.writerow(row)
+
+    total = trials + [row]
+    wins = sum(1 for r in total if r["success"] == "yes")
+    print(f"Saved trial {number} to {os.path.relpath(path)}. Successful deliveries so far: {wins} of {len(total)}.")
+    return row
 
 
 def main():
@@ -429,6 +568,9 @@ def main():
                         help="route color; skips the destination marker for the first delivery")
     parser.add_argument("--no-marker-cam", action="store_true",
                         help="choose the route with r/g/b keys instead of the front camera")
+    parser.add_argument("--payload", default="", help="payload for the trial log, e.g. \"200 g gauze\"")
+    parser.add_argument("--course", default="", help="course/conditions for the trial log")
+    parser.add_argument("--no-log", action="store_true", help="practice run: do not write the trial log")
     args = parser.parse_args()
 
     time.sleep(5)
@@ -443,7 +585,33 @@ def main():
                 if color is None:
                     break
             print(f"Destination: {color}")
-            if follow_line(line_following_sock, color) == "quit":
+            stats = {}
+            try:
+                result = follow_line(line_following_sock, color, stats)
+            except KeyboardInterrupt:
+                stats["ended_by"] = "CTRL_C"
+                if not args.no_log:
+                    log_trial(stats, color, args.payload, args.course, interactive=False)
+                raise
+            except ConnectionError:
+                # The ESP32 dropped the connection, usually because it restarted.
+                # The Nano's watchdog has already stopped the motors.
+                stats["ended_by"] = "CONNECTION_LOST"
+                print("\nLost the connection to the downward ESP32 (it probably restarted).\n"
+                      "The rover stops by itself. If this happens while the motors run,\n"
+                      "suspect power (see the power update) and note it in the log.")
+                if not args.no_log:
+                    log_trial(stats, color, args.payload, args.course, interactive=False)
+                break
+            except Exception:
+                stats["ended_by"] = "ERROR"
+                if not args.no_log:
+                    log_trial(stats, color, args.payload, args.course, interactive=False)
+                raise
+            if not args.no_log:
+                send(line_following_sock, "STOP")
+                log_trial(stats, color, args.payload, args.course)
+            if result == "quit":
                 break
             color = None
     finally:

@@ -104,3 +104,81 @@ Fill in the `[ ]` placeholders. They are details only the team knows.
 - Calibrate the tape and marker colors.
 
 **Photos / videos / commits:** [ ]
+
+---
+
+## 2026-11-18
+
+**Team members present:** Anav, Soham, Carson, Fionn
+**Time spent:** 2.5 h
+
+### Hardware
+- Uploaded all three sketches from `final project code/`. All three compiled without errors in the Arduino IDE:
+  - `pid_receive_arduino` → Nano;
+  - `pid_esp32` → downward ESP32-CAM;
+  - `marker_cam_esp32` → front ESP32-CAM.
+- **Bench test of the Nano alone, wheels lifted.** The ESP32 → Nano RX (D0) wire was unplugged so the laptop could send commands through the Arduino IDE Serial Monitor (115200 baud, Newline):
+  - **No motion at first:** `100,100,w` did not move the wheels. Cause: the battery switch was off. USB powers the Nano and buzzer, but not the motors.
+  - **Battery on:** `100,100,w` (PWM 100/255) spun the left wheels but not the right ones. `200,200,w` (PWM 200/255) spun both sides. (D19)
+  - **Buzzer:** `LOST` and `ARRIVED` both played their beep patterns.
+
+### Software
+- **Trial logging added to `follow_line.py`.** After each delivery the operator answers "successful delivery?" and adds notes. One row per trial is saved to `final project code/trial_logs/trials.csv`, recording:
+  - trial number, date and time, code version;
+  - route, payload, course;
+  - how the run ended;
+  - time to arrival and run time in seconds;
+  - number of tape-lost stops;
+  - success and notes.
+
+  New options: `--payload`, `--course`, `--no-log`. 6 new tests; 20 of 20 pass. (D18)
+- `final project code/README.md`: added a section explaining the trial log columns.
+- **Downward camera:** the original ESP32-CAM was damaged and was replaced with a new board flashed with `pid_esp32` (0.6 → 3.8 FPS, measured on laptop USB power). Then tried turning off Wi-Fi power saving (`WiFi.setSleep(false)`): 2.9 FPS, no improvement, so it was reverted. Swapped to a different ESP32-CAM, which streams at 20 FPS. (D22)
+- **Orange range fix:** the lab orange range also matched gray, beige and white floor, so lost-tape detection could never trigger. Set a stricter starting range for `orange` (lab range kept as `orange_lab`), made `follow_line.py` ignore any "tape" blob covering more than half the view, and added `hsv_tuner.py` (sliders on the live camera) for calibrating colors. (D23)
+- **Right-side boost:** the Nano now adds `RIGHT_BOOST` = 60 to the right side's speed whenever it moves, to make up for the stiff right wheels (no time for a mechanical fix). Re-upload `pid_receive_arduino`. (D21)
+- **PID gains:** switched to the committed Lab 6 values, K_D 0.15 → 0.10 and angle_weight 65 → 0, matching commit `89b5aab`. Re-upload `pid_esp32` for the K_D change. (D20)
+
+### Tests and results
+| Test | Result (with units) | Pass / fail |
+|---|---|---|
+| Three sketches compile and upload | Compiled and uploaded | Pass |
+| `100,100,w`, battery off | No wheel motion | Expected: battery was off |
+| `100,100,w`, battery on (PWM 100/255, one command ≈ 0.5 s before watchdog stop) | Left wheels spun, right wheels did not | Fail (right side) |
+| `200,200,w`, battery on (PWM 200/255) | Both sides spun | Pass |
+| `LOST` | 3 beeps | Pass |
+| `ARRIVED` | 2 beeps | Pass |
+| Obstacle tone, sensor 1 / sensor 2 / box straight ahead | Tone sounded for each; trigger distance not measured | Pass |
+| Camera streams in a browser, laptop on ENGR100 Wi-Fi | Opera GX: `ERR_ADDRESS_UNREACHABLE` at first. Both cameras then streamed (slow frame rate). Downward camera page `http://192.168.50.227/` works. Front camera picture is upside down | Pass |
+| `nc 192.168.50.227 5005` → ESP32 → Nano: `20.00` drives with PID replies, `LOST` 3 beeps, `ARRIVED` 2 beeps, `abc` no motion, Ctrl-C stops the wheels | All behaved as expected | Pass |
+| Floor test, orange lab course (`follow_line.py --color orange`, 20 FPS board) | Followed the orange tape; turns a little too sharp | Pass (tuning needed) |
+| Lift / drive off the tape | Kept driving instead of stopping | Fail: the lab orange range also matches the floor (D23) |
+| Box in the path while driving | Did not stop, no tone | Fail (cause being checked) |
+| Orange calibrated with `hsv_tuner.py` → H 0–49, S 10–255, V 100–255 | Program would not start at first (brackets misplaced; the tuner printed the wrong format, now fixed) | Fixed |
+| Floor test with calibrated orange | Drove slower and choppier; during some runs the downward camera stream stopped for 30 s (FPS 0.4), then `ConnectionResetError` | Fail: downward ESP32 froze or restarted while the motors ran (D24) |
+| `follow_line.py` computer tests | 23 of 23 passed (after D23 changes) | Pass |
+| `stream_fps.py`: downward camera (.227), raw stream | 0.6 FPS (7 frames in 12.3 s); first frame after 10.4 s; longest gap 4.14 s | Fail |
+| `stream_fps.py`: front camera (.228), raw stream | 18.4 FPS (184 frames in 10.0 s); first frame after 0.2 s; longest gap 0.12 s | Pass |
+| Downward ESP32-CAM found damaged; replaced with a new board flashed with `pid_esp32` | `stream_fps.py`: 3.8 FPS (38 frames in 10.1 s); first frame after 0.8 s; longest gap 0.82 s | Improved, still below the front camera |
+| Second replacement: a different ESP32-CAM flashed with `pid_esp32` (the first replacement then failed to re-upload: "Unable to verify flash chip connection") | `stream_fps.py`: 20 FPS | Pass |
+
+### Problems / open questions
+- **Floor test with the lab script (`line_follow/partB_line_follow/follow_line.py`):** the left motors ran slow and steady; the right motors ran only in bursts, faster than the left when they did run. The rover inched forward instead of driving steadily. By hand (battery off), the right wheels were considerably harder to spin than the left. Swapping in a different battery did not help, so the cause looks mechanical. (D19)
+- **Very low frame rate (resolved):** with the right-side boost, the rover drove at a better speed, but `follow_line.py` ran at only 0.8–1.4 FPS, too slow to follow the orange line. The code's own processing time, measured on the laptop, is about 0.9 ms per frame (around 1000 FPS possible), so the delay is in the camera stream, Wi-Fi, or power. Added `stream_fps.py` to measure the raw camera frame rate.
+- **Downward ESP32 restarts while driving (possible power problem):** the stream stalls and the connection resets mid-run, only while the motors run. Per the team power update this is flagged as a power-integrity issue; test by powering the downward camera from a USB power bank. `follow_line.py` now gives up on a silent camera after 3 s (was 30 s) and ends the run cleanly instead of crashing. (D24)
+- **No power bank or spare wire** for the power test, so two firmware workarounds were added to `pid_esp32.ino`: lower Wi-Fi transmit power (15 dBm) and brownout reset turned off. Re-upload `pid_esp32` and retest. (D25)
+- **Weak right motors:** at PWM 100 the right motors do not start from standstill. Handled for now in software with `RIGHT_BOOST` (D21); the mechanical friction is still there. (`right_factor` would not help: it only scales the steering correction.) (D19)
+- **Serial Monitor testing:** the ESP32 → Nano RX wire must be unplugged during Serial Monitor tests and plugged back in afterwards.
+- **Front camera upside down:** the front camera is mounted upside down. `follow_line.py` now turns its picture the right way up for the marker window (`MARKER_CAM_ROTATE_180`). The downward camera is left as is, because the lab steering was tuned on its raw picture.
+- **Opera GX:** could not open the camera address at first. Possibly its built-in VPN blocks local addresses; the rover code does not use the browser.
+
+### Next steps
+See [`next steps without anav.md`](../next%20steps%20without%20anav.md) at the top of the repository. In short:
+- re-upload `pid_esp32` with the power workarounds and check for camera dropouts (D25);
+- fix the obstacle stop while driving;
+- soften the turns;
+- check the lost-tape stop with the calibrated orange;
+- calibrate the other colors once the tape arrives;
+- run markers, fork, arrival, and the logged trials.
+
+**Photos / videos / commits:** [ ]
+

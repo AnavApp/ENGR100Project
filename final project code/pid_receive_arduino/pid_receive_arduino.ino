@@ -36,6 +36,15 @@ const unsigned int OBSTACLE_HZ = 2700;   // continuous while an obstacle is in t
 const unsigned int LOST_HZ = 1800;       // 3 x 200 ms
 const unsigned int ARRIVED_HZ = 3200;    // 2 x 100 ms
 
+// Extra power for the right side. Its wheels are much stiffer to turn than the
+// left (mechanical friction, 2026-11-18), so at the same speed number the right
+// side stalls. Whenever the right side is told to move, it gets this much extra
+// (0-255 scale). A speed of 0 still means stopped.
+//   Right side still lags or starts late  -> raise it (steps of 10-20)
+//   Rover veers LEFT on straight tape      -> right side now too fast, lower it
+// Set to 0 to turn the boost off once the friction is fixed.
+const int RIGHT_BOOST = 60;
+
 bool carMoving = false;
 bool obstacleLatched = false;
 unsigned long clearSinceMs = 0;
@@ -56,6 +65,7 @@ unsigned int currentToneHz = 0;
 
 void Set_Speed(int Left, int Right)
 {
+  if (Right > 0) {Right = Right + RIGHT_BOOST;}   // make up for right-side friction
   if (((int)Left)>topspeed) {Left = topspeed;}
   if (((int)Right)>topspeed) {Right = topspeed;}
   

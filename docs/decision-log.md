@@ -2,7 +2,7 @@
 
 Format: Date / subsystem / observed symptom / suspected cause / change tried / observed result with units / keep or revert / commit, photo, or trial link.
 
-**About the results:** unless an entry says "measured on rover", the result comes from a computer test (drawn test images, or the sketches compiled and simulated on a laptop) or from a calculation. None of these changes had been compiled for the real boards or run on the rover when this log was written. Each entry lists the hardware test still needed. Links point to files and tests in this repository.
+**About the results:** unless an entry says "measured on rover", the result comes from a computer test (drawn test images, or the sketches compiled and simulated on a laptop) or from a calculation. D1–D17 were written before any of the new code had run on the rover; the three sketches were first compiled and uploaded on 2026-11-18. Each entry lists the hardware test still needed. Results measured on the rover are marked as such. Links point to files and tests in this repository.
 
 ---
 
@@ -52,7 +52,7 @@ Format: Date / subsystem / observed symptom / suspected cause / change tried / o
 - **Observed symptom:** Not observed; found by reading the code. The PID kept its last error through a stop, so the first command after restarting compares against an old error.
 - **Suspected cause:** `integral` and `lastError` were `static` inside `pid_control()` and never cleared.
 - **Change tried:** Moved them out of the function and added `reset_pid()`, called on STOP, LOST, ARRIVED, unreadable messages, and disconnect.
-- **Observed result:** Calculation: with K_D = 0.15 and dt = 0.2 s, a 100 px change in error between the last frame before a stop and the first frame after it gave a one-frame correction of 0.15 × 100 / 0.2 = 75 PWM units (out of 255). After the reset, that first-frame kick is 0.
+- **Observed result:** Calculation: with K_D = 0.10 (the gain in use from D20 on) and dt = 0.2 s, a 100 px change in error between the last frame before a stop and the first frame after it gave a one-frame correction of 0.10 × 100 / 0.2 = 50 PWM units (out of 255); with the earlier K_D = 0.15 it was 75. After the reset, that first-frame kick is 0.
 - **Keep or revert:** Keep
 - **Link:** `final project code/pid_esp32/pid_esp32.ino`, `reset_pid()`
 
@@ -183,4 +183,106 @@ Format: Date / subsystem / observed symptom / suspected cause / change tried / o
 - **Observed result:** After pulling, the sketches have their `secrets.h` with no extra setup (not yet confirmed by a labmate's compile).
 - **Keep or revert:** Keep
 - **Link:** `final project code/pid_esp32/secrets.h`, `final project code/marker_cam_esp32/secrets.h`
+
+### D18. Logging each delivery trial
+- **Date:** 2026-11-18
+- **Subsystem:** Testing / laptop (`follow_line.py`)
+- **Observed symptom:** The program recorded nothing about each run, so there was no evidence for the "9 of 10 successful deliveries" target or the per-trial records the build plan asks for.
+- **Suspected cause:** The lab code had no logging.
+- **Change tried:** After each delivery the terminal asks whether it was a success (Enter accepts yes if the rover reached the arrival strip, no otherwise) and asks for notes. Then it appends one row to `trial_logs/trials.csv`, recording:
+  - trial number, date and time;
+  - git commit, marked `-modified` if the folder has uncommitted edits;
+  - route, payload, course;
+  - how the run ended (`ARRIVED`, `QUIT`, `CAMERA_LOST`, `CTRL_C`, `ERROR`);
+  - time to arrival and run time in seconds;
+  - number of tape-lost stops;
+  - success and notes.
+
+  `--no-log` skips logging for practice runs. Obstacle stops are handled on the Nano and are not reported to the laptop, so they must be written in the notes.
+- **Observed result:** Computer tests: 6 new tests, 20 of 20 pass. They cover the success default, marking a failure, trial numbering, and times (for example, 13.5 s to arrival in a scripted run). Not yet used on the rover.
+- **Keep or revert:** Keep
+- **Link:** `final project code/follow_line.py` (`log_trial`), `final project code/test_follow_line.py` (`TrialLogTests`)
+
+### D19. Right motors need more power to start than the left
+- **Date:** 2026-11-18
+- **Subsystem:** Drive motors (Nano bench test)
+- **Observed symptom:** Measured on rover, wheels lifted. With one `100,100,w` command (PWM 100/255 on both sides, lasting about 0.5 s before the watchdog stop), the left wheels spun and the right wheels did not. With `200,200,w` (PWM 200/255) both sides spun.
+- **Suspected cause:** The right motors or gearboxes need more torque to start from rest (more friction, or a weaker motor or driver channel). The code drives the right side with the same pins and commands as the lab code.
+- **Change tried:** Battery swapped (no change). Next: find and remove the mechanical friction on the right side; if that is not possible, add a start-up boost for the right side in the Nano code.
+- **Observed result:** Floor test (measured on rover, lab script): left side steady, right side only in fast bursts, so the rover inched forward. By hand, the right wheels were considerably harder to spin than the left; a different battery did not help. This points to mechanical friction on the right side rather than power or code.
+- **Correction:** raising `right_factor` would not help, because it only scales the steering correction, not the base speed.
+- **Keep or revert:** Pending
+- **Link:** daily log 2026-11-18
+
+### D20. Back to the committed Lab 6 PID gains
+- **Date:** 2026-11-18
+- **Subsystem:** Line following / PID (`pid_esp32.ino`, `follow_line.py`)
+- **Observed symptom:** The project code had been copied from the lab files on disk, which included two later edits that were never committed: K_D = 0.15 and angle_weight = 65. Nobody had confirmed these performed better than the version committed as "line following successfully implemented".
+- **Suspected cause:** Uncommitted tuning experiments were carried over with the copy.
+- **Change tried:** Set K_D = 0.10 and angle_weight = 0, matching commit `89b5aab`. K_P = 0.75, K_I = 0, BASE_SPEED = 100 and dt = 0.2 s were already the same.
+- **Observed result:** Computer tests still 20 of 20. Floor result pending. `pid_esp32.ino` must be re-uploaded for K_D to take effect.
+- **Keep or revert:** Keep
+- **Link:** commit `89b5aab` (lab baseline); `final project code/pid_esp32/pid_esp32.ino`, `final project code/follow_line.py`
+
+### D21. Extra power for the right side (software workaround for friction)
+- **Date:** 2026-11-18
+- **Subsystem:** Drive motors (`pid_receive_arduino.ino`)
+- **Observed symptom:** See D19. The right wheels are considerably harder to turn than the left, so at the same speed number the right side stalls, then runs in fast bursts, and the rover inches forward.
+- **Suspected cause:** Mechanical friction on the right side (D19). There was not enough time for a mechanical fix.
+- **Change tried:** In `Set_Speed()`, whenever the right side is told to move, its PWM is raised by `RIGHT_BOOST` = 60 (out of 255), capped at 255. A speed of 0 still means stopped. Set `RIGHT_BOOST` to 0 once the friction is fixed.
+- **Observed result:** Simulation: right command 80 → PWM 140; right 0 → 0; right 250 → capped at 255; all other checks still pass. Rover result pending. Tune on the floor: raise the boost if the right side still lags; lower it if the rover veers left on straight tape.
+- **Keep or revert:** Keep for now (a workaround, not a fix; it also works the right motors harder)
+- **Link:** `final project code/pid_receive_arduino/pid_receive_arduino.ino` (`RIGHT_BOOST`)
+
+### D22. Downward camera: slow stream fixed by replacing the board
+- **Date:** 2026-11-18
+- **Subsystem:** Downward ESP32-CAM (`pid_esp32.ino`)
+- **Observed symptom:** Measured with `stream_fps.py`. The downward camera streamed at 0.6 FPS (first frame after 10.4 s, gaps up to 4.14 s), while the front camera on the same Wi-Fi streamed at 18.4 FPS. Line following ran at 0.8–1.4 FPS and could not follow the tape. The laptop's own processing time was about 0.9 ms per frame, so the laptop was not the cause.
+- **Suspected cause:** First, a damaged downward ESP32-CAM board. With a new board, 3.8 FPS remained, measured with the board on the laptop's USB power, so neither Nano power nor the mount position was to blame. The suspected remaining cause is ESP32 Wi-Fi power saving (modem sleep), which slows streaming.
+- **Change tried:**
+  1. Replaced the damaged board with a new ESP32-CAM flashed with `pid_esp32`: 0.6 → 3.8 FPS.
+  2. Added `WiFi.setSleep(false)` to `pid_esp32.ino` to turn power saving off. This draws more current, so watch for resets when the camera is powered from the Nano 5 V.
+- **Observed result:** Board replacement: 3.8 FPS (first frame 0.8 s, longest gap 0.82 s). Power saving off: 2.9 FPS, no improvement. The camera and video code was then found to be identical in the downward and front sketches. The front camera reaches 18.4 FPS mounted on the rover on Nano 5 V power, while the new board was tested on laptop USB through its programmer board, which may not supply enough current.
+- **Final fix:** the first replacement board then failed to re-upload ("Unable to verify flash chip connection"). The team swapped to a different ESP32-CAM flashed with `pid_esp32`: **20 FPS** (measured with `stream_fps.py`). Conclusion: the slow streams came from faulty or weak ESP32-CAM boards, not the code or the Nano power.
+- **Keep or revert:** Keep the 20 FPS board as the downward camera. **Reverted** `WiFi.setSleep(false)`: no benefit, and it draws more current.
+- **Link:** `final project code/stream_fps.py`; `final project code/pid_esp32/pid_esp32.ino` (`WiFi.setSleep(false)`)
+
+### D23. Orange color range also matched the floor
+- **Date:** 2026-11-18
+- **Subsystem:** Line following (`follow_line.py`)
+- **Observed symptom:** Measured on rover. On the orange lab course the rover followed the tape, but when it was moved off the tape it kept driving instead of stopping and beeping.
+- **Suspected cause:** The lab's orange range is H 0–70, S 0–255, V 20–255. Because S (color strength) starts at 0, dull colors pass too. A computer test showed it counts 100% of a plain gray, dark, beige or white floor as orange tape, so the rover always "sees tape".
+- **Change tried:**
+  - `orange` now uses a stricter starting range, H 5–25, S 100–255, V 100–255, to be calibrated on the real tape. The lab range is kept as `orange_lab`.
+  - Any detected "tape" blob covering more than half the view is ignored (`MAX_LINE_FRACTION` = 0.5).
+  - Added `hsv_tuner.py`, which has sliders on the live camera so each color can be calibrated until only the tape shows white in the mask.
+- **Observed result:** Computer tests: plain floors (gray, dark, beige, white) are no longer counted as orange; orange tape is still found; a blob filling the whole view is rejected even with the lab range. 23 of 23 tests pass. Rover result pending calibration.
+- **Keep or revert:** Keep
+- **Link:** `final project code/follow_line.py` (`TAPE_COLORS`, `MAX_LINE_FRACTION`), `final project code/hsv_tuner.py`
+
+### D24. Downward camera drops out while the motors run
+- **Date:** 2026-11-18
+- **Subsystem:** Downward ESP32-CAM, power / `follow_line.py`
+- **Observed symptom:** Measured on rover. During some orange-course runs, driving became slow and choppy. Then OpenCV reported "Stream timeout triggered after 30011 ms" (FPS 0.4), and the command connection failed with `ConnectionResetError: [Errno 54] Connection reset by peer`. The program then crashed with a traceback.
+- **Suspected cause:** The video stream and the command connection broke together, which means the ESP32 froze or restarted. Because it happens while the motors run, the suspected cause is a voltage dip on the Nano 5 V rail that powers the camera. This is the power-integrity issue named in the 2026-11-12 power update. HSV tuning cannot cause it.
+- **Change tried:**
+  - In `follow_line.py`, camera streams now give up after 3 s of silence instead of OpenCV's default 30 s (`STREAM_TIMEOUT_MS`, `open_stream()`).
+  - A dropped ESP32 connection now ends the run cleanly with a message, and is logged as `CONNECTION_LOST`.
+  - The Nano's watchdog already stops the motors within 0.5 s.
+  - Power test proposed: power the downward ESP32-CAM from a USB power bank, with its 5 V wire from the Nano unplugged and GND kept connected, and repeat the floor runs.
+- **Observed result:** Computer test: opening an unreachable camera now returns after 3.0 s, and 23 of 23 tests pass. Power test pending.
+- **Keep or revert:** Keep the timeout and the clean exit. Any power change is a team decision.
+- **Link:** `final project code/follow_line.py` (`open_stream`, `CONNECTION_LOST`); `CLAUDE_CODE_UPDATE_2026-11-12.md`
+
+### D25. Firmware workarounds for camera dropouts (no spare power hardware)
+- **Date:** 2026-11-18
+- **Subsystem:** Downward ESP32-CAM (`pid_esp32.ino`)
+- **Observed symptom:** See D24. The downward camera froze or restarted mid-run while the motors ran.
+- **Suspected cause:** Voltage dips on the shared Nano 5 V rail (D24). The power-bank test could not be done: no power bank or spare wire was available.
+- **Change tried:** Two firmware changes, each with an on/off switch at the top of the sketch:
+  - `WiFi.setTxPower(WIFI_POWER_15dBm)` (default 19.5 dBm) reduces the current spikes when the radio transmits.
+  - Turned off the ESP32's brownout reset (`RTC_CNTL_BROWN_OUT_REG` = 0), so the board rides through short voltage dips instead of restarting. Trade-off: a deep, sustained dip could make the board misbehave instead of restarting cleanly. The Nano watchdog still stops the motors if commands stop.
+- **Observed result:** Nano/ESP32 simulations still pass. Rover result pending: [number of dropouts in ___ runs].
+- **Keep or revert:** Pending rover test. The permanent power fix (regulator or separate camera supply) remains a team decision.
+- **Link:** `final project code/pid_esp32/pid_esp32.ino` (`DISABLE_BROWNOUT_RESET`, `LOWER_WIFI_TX_POWER`)
 

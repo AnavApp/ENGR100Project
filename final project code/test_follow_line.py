@@ -3,7 +3,10 @@
 Run from this folder:  python -m unittest test_follow_line -v
 """
 
+import csv
+import os
 import socket
+import tempfile
 import unittest
 from unittest import mock
 
@@ -45,6 +48,24 @@ class TapeTests(unittest.TestCase):
         cv2.rectangle(img, (150, 0), (170, H - 1), (60, 0, 220), -1)   # pinkish red, hue ~170+
         _, c, _ = fl.find_tape(hsv(img), 'red', False)
         self.assertIsNotNone(c)
+
+    def test_plain_floors_are_not_orange(self):
+        for bgr in [(130, 130, 130), (60, 60, 60), (150, 170, 190), (235, 235, 235)]:
+            with self.subTest(floor=bgr):
+                img = np.full((H, W, 3), bgr, np.uint8)
+                _, c, _ = fl.find_tape(hsv(img), 'orange', False)
+                self.assertIsNone(c)
+
+    def test_orange_tape_found(self):
+        img = floor()
+        cv2.rectangle(img, (150, 0), (174, H - 1), (0, 140, 255), -1)
+        _, c, _ = fl.find_tape(hsv(img), 'orange', False)
+        self.assertIsNotNone(c)
+
+    def test_blob_filling_view_is_not_tape(self):
+        # Even with the lab's loose range, a "tape" covering the whole view is rejected
+        _, c, _ = fl.find_tape(hsv(floor()), 'orange_lab', False)
+        self.assertIsNone(c)
 
     def test_bare_floor_is_no_tape(self):
         _, c, _ = fl.find_tape(hsv(floor()), 'blue', False)
@@ -117,7 +138,7 @@ class FakeVideo:
 class RouteStateTests(unittest.TestCase):
     """Runs follow_line() on a scripted sequence of frames and checks what is sent."""
 
-    def run_route(self, frames, keys=None):
+    def run_route(self, frames, keys=None, stats=None):
         ours, theirs = socket.socketpair()
         ours.setblocking(False)
         theirs.setblocking(False)
@@ -126,7 +147,7 @@ class RouteStateTests(unittest.TestCase):
              mock.patch.object(cv2, 'imshow'), mock.patch.object(cv2, 'destroyAllWindows'), \
              mock.patch.object(cv2, 'waitKey', side_effect=lambda *_: keys.pop(0) if keys else -1), \
              mock.patch('builtins.print'):
-            result = fl.follow_line(ours, 'green')
+            result = fl.follow_line(ours, 'green', stats)
         sent = b""
         while True:
             try:
@@ -168,6 +189,78 @@ class RouteStateTests(unittest.TestCase):
         result, msgs = self.run_route([tape(floor(), 'green')] * 10, keys=[-1] * 5 + [ord('q')])
         self.assertEqual(result, 'quit')
         self.assertEqual(msgs[-1], 'STOP')
+
+
+    def test_stats_for_trial_log(self):
+        on = tape(floor(), 'green')
+        arrive = on.copy()
+        cv2.rectangle(arrive, (40, 100), (280, 140), BGR['yellow'], -1)
+        stats = {}
+        self.run_route([on] * 4 + [floor()] * 5 + [on] * 4 + [arrive] * 3, stats=stats)
+        self.assertEqual(stats['lost_count'], 1)
+        self.assertEqual(stats['ended_by'], 'ARRIVED')
+        self.assertIsNotNone(stats['drive_start'])
+        self.assertGreaterEqual(stats['arrived_at'], stats['drive_start'])
+
+    def test_stats_when_quit_early(self):
+        stats = {}
+        self.run_route([tape(floor(), 'green')] * 10, keys=[-1] * 5 + [ord('q')], stats=stats)
+        self.assertEqual(stats['ended_by'], 'QUIT')
+        self.assertIsNone(stats['arrived_at'])
+
+
+class TrialLogTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, 'trial_logs', 'trials.csv')
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def stats(self, arrived=True):
+        s = {'run_start': 1000.0, 'drive_start': 1002.0, 'ended_at': 1020.0,
+             'lost_count': 2, 'ended_by': 'ARRIVED' if arrived else 'QUIT',
+             'arrived_at': 1015.5 if arrived else None}
+        return s
+
+    def log(self, stats, answers):
+        answers = list(answers)
+        with mock.patch('builtins.input', side_effect=lambda *_: answers.pop(0)), \
+             mock.patch('builtins.print'), \
+             mock.patch.object(fl, 'current_commit', return_value='abc1234'):
+            return fl.log_trial(stats, 'blue', '200 g', 'full course', path=self.path)
+
+    def rows(self):
+        with open(self.path, newline='') as f:
+            return list(csv.DictReader(f))
+
+    def test_row_written_with_times(self):
+        self.log(self.stats(), ['', 'one obstacle stop'])
+        r = self.rows()[0]
+        self.assertEqual(r['trial'], '1')
+        self.assertEqual(r['route'], 'blue')
+        self.assertEqual(r['success'], 'yes')            # Enter = default yes after arrival
+        self.assertEqual(r['time_to_arrival_s'], '13.5')
+        self.assertEqual(r['run_time_s'], '20.0')
+        self.assertEqual(r['tape_lost_count'], '2')
+        self.assertEqual(r['commit'], 'abc1234')
+        self.assertEqual((r['payload'], r['course']), ('200 g', 'full course'))
+        self.assertEqual(r['notes'], 'one obstacle stop')
+
+    def test_operator_can_mark_failure(self):
+        self.log(self.stats(), ['n', 'took the red branch'])
+        self.assertEqual(self.rows()[0]['success'], 'no')
+
+    def test_no_arrival_defaults_to_failure(self):
+        self.log(self.stats(arrived=False), ['', ''])
+        r = self.rows()[0]
+        self.assertEqual(r['success'], 'no')
+        self.assertEqual(r['time_to_arrival_s'], '')
+
+    def test_trials_numbered_and_appended(self):
+        for _ in range(3):
+            self.log(self.stats(), ['', ''])
+        self.assertEqual([r['trial'] for r in self.rows()], ['1', '2', '3'])
 
 
 if __name__ == '__main__':

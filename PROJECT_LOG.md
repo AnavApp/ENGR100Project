@@ -16,6 +16,8 @@ Team members and coding assistants should add a dated entry when they change a d
 
 ## Entries
 
+**Current status and to-do list (2026-11-18):** [next steps without anav.md](next%20steps%20without%20anav.md).
+
 Day-by-day work is in the [daily log](docs/daily-log.md), and design changes with their test results are in the [decision log](docs/decision-log.md) (entries D1, D2, ...).
 
 Copy this template for each substantive update.
