@@ -182,3 +182,60 @@ See [`next steps without anav.md`](../next%20steps%20without%20anav.md) at the t
 
 **Photos / videos / commits:** [ ]
 
+
+---
+
+## 2026-11-19
+
+**Team members present:** [ ]
+**Time spent:** [ ] h
+
+### Hardware
+
+- Tested the assembled rover on the orange tape course using the downward ESP32-CAM for steering. The team reported that obstacle detection worked well on the rover.
+- Recorded the front camera as a future speed input. Front camera tape visibility ahead of the problem turn still needs to be checked.
+
+### Software
+
+- Changed `basic_follow.py` and `follow_line.py` to stop and beep after **1.0 s** of continuous tape loss. The ESP32 holds the last wheel speeds through shorter gaps while it receives fresh commands. Optional retrace is still capped at **350 ms**. Restored the lab motor baseline by setting the Nano's `RIGHT_BOOST` from **60 to 0 PWM** (D26).
+- Tried increasing the orange-only minimum contour area from **400 to 1,000 px²** and added a detection status in the mask window. The rover overreacted to corrections on the test run. Reverted the threshold and display change (D27).
+- Lowered `K_P` from **0.75 to 0.65**. The rover still overcorrected before a turn and then missed it. Changed the steering to vary the two forward wheel speeds continuously and aim farther ahead in the downward image (D28).
+- Restored `K_I`, `K_D`, and `angle_weight` as active tuning parameters with zero defaults. The current preset uses `K_P = 0.65`, base PWM **100**, and a per-wheel cap of **140** during steering (D28).
+- Agreed to keep `basic_follow.py` downward-camera-only. A separate future runner will use the front camera to request a slower speed for bends and normal speed on straights (D29).
+
+### Tests and results
+
+| Test | Result (with units) | Pass / fail |
+|---|---|---|
+| Brief tape loss on the orange course | Team reported that the one-second delay helped and the rover was working on that build. Stop time was not measured on the floor. | Pass by operator report |
+| Obstacle detection while driving | Team reported it worked well. Bumper gap and number of stops were not recorded. | Pass by operator report |
+| Orange tape mask off the course | Small, flickering detections still appeared while the rover was off the tape and it kept moving. | Fail |
+| Orange-only threshold at 1,000 px² | Team reported abrupt corrections during following. Reverted to 400 px². | Fail on rover |
+| Gain-only change to `K_P = 0.65` | Team reported overcorrection before the turn and failure to make the turn. | Fail on rover |
+| Continuous steering, downward-camera lookahead, and restored tuning knobs | 29 Python tests passed. Nano simulation and ESP32 parser and steering checks passed. | Pass on computer. Rover turn pending. |
+
+### Problems / open questions
+
+- The orange speckle problem remains after the threshold revert. Confirming recovery across consecutive frames was discussed as a possible fix. The current build accepts a valid detection immediately.
+- The latest steering build still needs a run on the same turn. The previous right-wheel stiffness and motor-load camera dropout remain open until checked on repeated floor runs.
+- Front-camera bend prediction and automatic speed selection are planned. Route calibration, full marker-to-arrival runs, and scored delivery trials are pending.
+
+### Next steps
+
+- Flash the latest downward ESP32 sketch and run `python basic_follow.py --color orange` on the same straight section and turn. Record whether it takes the turn, whether it oscillates, and whether the stream drops.
+- Measure the bumper gap after the obstacle stop on the floor. Check whether the front camera sees the tape early enough to distinguish the straight from the bend before building speed control.
+
+**Photos / videos / commits:** [ ]
+
+### Follow-up floor test
+
+- The operator reported that the rover followed straight sections fairly well but drifted off on curves. It sometimes appeared to continue straight. The team did not capture the camera frame, wheel speeds, or steering command at the failure. This is the floor result for the preceding steering build in D28.
+- The laptop now steers toward the measured tape at the lookahead row. The basic follower shows steering error and command in the mask so the next run can distinguish continued steering from `Tape lost | HOLD` (D30).
+- The new curve regression passed for both directions. All **30 Python tests** and the firmware simulation checks passed. Repeat the same curve to verify on the rover. This follow-up requires a Python restart with the D28 firmware already loaded.
+
+- On the next floor run, the rover tried to turn at the first abrupt bend, drifted off a little, and stopped. D31 reduces inside-wheel PWM on larger corrections to tighten the arc. The stop cause is unconfirmed. Computer checks passed. Reflash the downward ESP32 and retest the bend.
+- The D31 floor run still struggled on turns and appeared to slow or stop. Restored the Part B midpoint error, angle weight and PID settings, including its turn commands at ±30 px (D32). All 29 Python tests and firmware simulation checks passed. The restored settings need a floor test.
+- D32 followed most of the track on the rover. Abrupt and squiggly turns still caused it to leave the tape and stop. D33 adds a bounded downward-camera bend cue and displays the hold timer. All 30 Python tests and both firmware simulations passed. The new cue needs a floor test.
+- The rover still went off and stopped at the start of some curves. D34 lowers base PWM from 100 to 90 for a same-curve comparison. All 30 Python tests and both firmware simulation suites passed. Floor result pending.
+- At 90 PWM the rover barely moved and appeared to stop quickly off tape. D35 raises base PWM to 105 and allows 400 ms between `HOLD` updates to tolerate camera delays. All 30 Python tests and both simulations passed. Reflash the downward ESP32 and check startup and the same curve.
+- Camera troubleshooting blocked the next floor run. The follower reported `Downward camera unavailable` and the browser showed a server error. The exact HTTP status and serial boot log are pending. Code inspection confirmed that the downward camera initialization and pin map match the Part B lab. The sketch starts HTTP even if sensor initialization fails, and the root page returns HTTP 500 when the sensor is missing. The 105 PWM build has no new floor result.

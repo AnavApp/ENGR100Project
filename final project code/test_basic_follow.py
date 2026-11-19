@@ -31,13 +31,15 @@ class TapeRecoveryTests(unittest.TestCase):
         recovery = self.start_following()
         recovery.command(None, 1)
         recovery.command(None, 1 + LOSS_TIMEOUT_S + 0.01)
-        self.assertEqual(recovery.command(5, 1.25), "STOP")
+        retrace_at = 1 + LOSS_TIMEOUT_S + 0.01
+        self.assertEqual(recovery.command(5, retrace_at + 0.04), "STOP")
         for i in range(REACQUIRE_FRAMES - 2):
-            self.assertEqual(recovery.command(5, 1.3 + i * 0.05), "STOP")
-        self.assertEqual(recovery.command(5, 1.5), "5.00")
+            self.assertEqual(recovery.command(5, retrace_at + 0.09 + i * 0.05), "STOP")
+        self.assertEqual(recovery.command(5, retrace_at + 0.29), "5.00")
 
     def test_retracing_requires_opt_in(self):
         recovery = self.start_following(allow_retrace=False)
         self.assertEqual(recovery.command(None, 1), "HOLD")
-        self.assertEqual(recovery.command(None, 1 + LOSS_TIMEOUT_S + 0.01), "LOST")
-        self.assertEqual(recovery.command(None, 2), "STOP")
+        self.assertEqual(recovery.command(None, 1.99), "HOLD")
+        self.assertEqual(recovery.command(None, 2.0), "LOST")
+        self.assertEqual(recovery.command(None, 1 + LOSS_TIMEOUT_S + 0.05), "STOP")

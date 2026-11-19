@@ -8,8 +8,8 @@ This folder is the team's working line-following lab code (`line_follow/partB_li
 
 | File | Kept from the lab | Added or fixed |
 |---|---|---|
-| `follow_line.py` | Tape detection, line fit, error formula, `angle_weight = 0`, display | Red/green/blue route choice; stops and beeps when the tape is lost; follows only the chosen color at a fork; stops at the arrival strip; reads the ESP32's replies (the lab never did, so the connection could stall after several minutes) |
-| `pid_esp32/` | PID and gains (`K_P 0.75`, `K_D 0.10`, from lab commit `89b5aab`), speeds, message format | Passes `LOST` / `ARRIVED` to the Nano; treats unreadable messages as STOP (they used to mean "drive straight"); clears the PID memory after every stop; Wi-Fi password moved to `secrets.h` |
+| `follow_line.py` | Tape detection, line fit, display | red/green/blue route choice; stops and beeps when the tape is lost; follows only the chosen color at a fork; stops at the arrival strip; reads the ESP32's replies (the lab never did, so the connection could stall after several minutes) |
+| `pid_esp32/` | Base speed and message format | Passes `LOST` / `ARRIVED` to the Nano; treats unreadable messages as STOP (they used to mean "drive straight"); uses the Part B PID gains and turn threshold; Wi-Fi password moved to `secrets.h` |
 | `pid_receive_arduino/` | Motor pins, motor functions, message parsing | Two obstacle sensors (A0/A1, A2/A3) stop the rover with a tone; buzzer on D12; stops if messages stop arriving for 0.5 s; stops on unreadable messages |
 | `marker_cam_esp32/` | The lab `esp32_video` sketch | IP changed to `.228` for the front camera; Wi-Fi password moved to `secrets.h` |
 
@@ -52,7 +52,7 @@ Test with the wheels lifted first. Use `--allow-retrace` only on a supervised co
 with known rear clearance. The two ultrasonic sensors face forward. Press `q` in
 the tape-mask window to stop and quit.
 
-The follower holds its last steering command through up to 200 ms of missing tape.
+The follower holds its last steering command through up to one second of missing tape.
 With retracing enabled, the ESP32 then reverses the two last commanded wheel speeds
 for the time driven since the last sighting, up to 350 ms. The ESP32 ends the pulse
 on its own and the laptop cancels it early on a new tape sighting. Without the flag,

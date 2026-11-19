@@ -50,7 +50,10 @@ marker_url = 'http://' + MARKER_CAM_IP + '/stream'
 # (Do not do this for the downward camera: the lab steering was tuned on its raw picture.)
 MARKER_CAM_ROTATE_180 = True
 
-angle_weight = 0    # lab value from commit 89b5aab ("line following successfully implemented")
+angle_weight = 0.0    # Part B lab weight on the fitted tape slope
+CURVE_LOOKAHEAD_ROW = 0.35
+CURVE_LOOKAHEAD_WEIGHT = 0.35
+MAX_CURVE_CORRECTION_PX = 15.0
 
 # ---------------------------------------------------------------- colors (HSV)
 # OpenCV hue runs 0-179. Red sits at both ends, so it needs two ranges.
@@ -81,7 +84,7 @@ ARRIVAL_COLOR = [((20, 100, 100), (35, 255, 255))]
 # ------------------------------------------------------------------ thresholds
 MIN_LINE_AREA = 400          # px; smaller blobs are noise, not tape
 MAX_LINE_FRACTION = 0.5      # a 'tape' blob covering more than this share of the view is floor, not tape
-LOST_FRAMES = 5              # this many frames with no tape -> LOST (stop + beep)
+LOSS_TIMEOUT_S = 1.0         # continuous time without tape before stopping
 REACQUIRE_FRAMES = 3         # this many frames with tape -> drive again
 FORK_SWITCH_AREA = 1500      # px of selected color needed to leave the trunk
 ARRIVAL_MIN_AREA = 3000      # px; the arrival strip must be at least this big
@@ -195,7 +198,7 @@ def find_tape(hsv, color, committed):
 
 
 def line_error(shape, mask, bestContour):
-    """The lab's line fit and error formula, unchanged."""
+    """Use the Part B midpoint error with a bounded cue from visible tape ahead."""
     center_of_frame = np.array([shape[1] / 2, shape[0] / 2], int)
 
     # Fit line to contour
@@ -219,8 +222,17 @@ def line_error(shape, mask, bestContour):
     # Angle error (slope relative to vertical)
     angle_error = slope
 
-    # Combined error
     error = offset_error + angle_weight * angle_error
+    # Compare observed row centers so a bend can add steering even when the
+    # straight fit averages it away. Skip this cue when either row is missing.
+    ahead_y = int(shape[0] * CURVE_LOOKAHEAD_ROW)
+    mid_y = int(y_ref)
+    ahead_x = points[np.abs(points[:, 1] - ahead_y) <= 2, 0]
+    mid_x = points[np.abs(points[:, 1] - mid_y) <= 2, 0]
+    if len(ahead_x) and len(mid_x):
+        ahead_shift = np.median(mid_x) - np.median(ahead_x)
+        error += np.clip(CURVE_LOOKAHEAD_WEIGHT * ahead_shift,
+                         -MAX_CURVE_CORRECTION_PX, MAX_CURVE_CORRECTION_PX)
     return error, offset_error, angle_error, slope, intercept
 
 
@@ -346,7 +358,8 @@ def follow_line(sock, color, stats=None):
 
     state = "WAITING"          # WAITING -> FOLLOWING -> LINE_LOST / ARRIVED
     committed = False          # passed the fork onto the selected color
-    good = bad = arrival_streak = 0
+    good = arrival_streak = 0
+    missing_since = None
     last_error_msg = None
     reply = None
 
@@ -382,10 +395,14 @@ def follow_line(sock, color, stats=None):
             hsv_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
             gray_threshold, bestContour, committed = find_tape(hsv_frame, color, committed)
+            now = time.monotonic()
             if bestContour is not None:
-                good, bad = good + 1, 0
+                good += 1
+                missing_since = None
             else:
-                good, bad = 0, bad + 1
+                good = 0
+                if missing_since is None:
+                    missing_since = now
             arrival_streak = arrival_streak + 1 if detect_arrival(hsv_frame) else 0
 
             # Get frame center
@@ -429,14 +446,14 @@ def follow_line(sock, color, stats=None):
                     except Exception as e:
                         print(f"Exception incurred: {e}")
                         send(sock, "STOP")
-                elif bad >= LOST_FRAMES:
+                elif now - missing_since >= LOSS_TIMEOUT_S:
                     send(sock, "LOST")
                     state = "LINE_LOST"
                     stats["lost_count"] += 1
                     print("Tape lost: stopped. Waiting to see the tape again.")
                 elif last_error_msg is not None:
-                    # Short dropout (a frame or two): keep steering as before
-                    send(sock, last_error_msg)
+                    # Keep the last wheel speeds during a brief tape dropout.
+                    send(sock, "HOLD")
                 else:
                     send(sock, "STOP")
 

@@ -286,3 +286,100 @@ Format: Date / subsystem / observed symptom / suspected cause / change tried / o
 - **Keep or revert:** Pending rover test. The permanent power fix (regulator or separate camera supply) remains a team decision.
 - **Link:** `final project code/pid_esp32/pid_esp32.ino` (`DISABLE_BROWNOUT_RESET`, `LOWER_WIFI_TX_POWER`)
 
+
+### D26. Use a one-second tape-loss delay and recheck lab motor speeds
+- **Date:** 2026-11-19
+- **Subsystem:** Downward follower, ESP32 command bridge, Nano motor output
+- **Observed symptom:** The rover stopped during brief tape detections dropping out, including while it was still following the course.
+- **Suspected cause:** The standalone follower's **200 ms** timeout and the route follower's **5-frame** rule gave little time to recover.
+- **Change tried:** Both followers use **1.0 s** of continuous loss and send `HOLD` during the gap. The ESP32 keeps the last wheel speeds while hold messages remain fresh. The optional reverse pulse stays capped at **350 ms**. Set `RIGHT_BOOST` from **60 to 0 PWM** to restore the Lab 6 motor baseline.
+- **Observed result:** The operator reported that the revised delay helped on the rover. Exact floor timing was not recorded. The operator also reported good obstacle detection while driving, improving on the 2026-11-18 result. Bumper gap is still unmeasured.
+- **Keep or revert:** Keep the delay and the current Nano setting. Check for the right-side stalling described in D19 during further floor tests.
+- **Link:** [Follower](../final%20project%20code/basic_follow.py), [ESP32](../final%20project%20code/pid_esp32/pid_esp32.ino), [Nano](../final%20project%20code/pid_receive_arduino/pid_receive_arduino.ino)
+
+### D27. Revert the larger orange contour threshold
+- **Date:** 2026-11-19
+- **Subsystem:** Tape detection
+- **Observed symptom:** The on-tape line looked smooth in the mask. Off tape, small orange detections flickered and the rover kept moving.
+- **Suspected cause:** An isolated blob above **400 px²** could clear the tape-loss timer.
+- **Change tried:** Raised the orange-only minimum to **1,000 px²** and added a detection status to the mask. Computer tests accepted a synthetic partial strip and rejected separated small patches.
+- **Observed result:** The operator reported that the rover overreacted on corrections with this change. Actual contour areas and the connection between rejected frames and the steering behavior were not measured.
+- **Keep or revert:** Reverted the area threshold and mask overlay. The minimum is back to **400 px²**. Consecutive-frame confirmation for recovery remains a proposal.
+- **Link:** [Tape detection](../final%20project%20code/follow_line.py), [daily log](daily-log.md#2026-11-19)
+
+### D28. Use continuous forward steering and a visible lookahead target
+- **Date:** 2026-11-19
+- **Subsystem:** Downward-camera steering and ESP32 wheel commands
+- **Observed symptom:** Reducing `K_P` from **0.75 to 0.65** still left the rover overcorrecting before a bend and missing the turn.
+- **Suspected cause:** The old controller abruptly switched from forward to reversing one side at **±30 px** of error. The reference at mid-frame could also pick up the bend late.
+- **Change tried:** Aim at **35%** of the way down the downward image, clamped to the tape's visible rows. Vary the forward wheel speeds around base PWM **100** with a per-wheel cap of **140**. Keep `K_P = 0.65`, with adjustable `K_I = 0.00`, `K_D = 0.00`, and `angle_weight = 0.0`. Integral and derivative state starts fresh after a stop, tape gap, or stale measurement.
+- **Observed result:** Computer tests cover lookahead in both directions on drawn tape and smooth, symmetric PWM changes. The final build passed **29 Python tests** and the Nano and ESP32 simulation checks. The latest code has no reported floor result.
+- **Keep or revert:** Keep for the next same-course comparison. Use the downward camera for steering.
+- **Link:** [Line fit](../final%20project%20code/follow_line.py), [ESP32 controller](../final%20project%20code/pid_esp32/pid_esp32.ino), [simulation](../final%20project%20code/sim/sim_esp32_parse.cpp)
+
+### D29. Keep front-camera speed prediction separate
+- **Date:** 2026-11-19
+- **Subsystem:** Camera roles and speed planning
+- **Observed symptom:** The team discussed slowing before a bend after the rover missed the turn. The current downward lookahead changes steering at a fixed base PWM.
+- **Change proposed:** Keep the downward camera responsible for steering. Use the front camera in a separate runner to request lower speed for bends and normal speed for straights. A slow default when the front view is uncertain was discussed.
+- **Observed result:** Design agreement only. The front camera currently serves route-marker detection in the full follower. Bend prediction, speed commands, and front-camera coverage on the problem turn remain unverified.
+- **Keep or revert:** Preserve the standalone downward-only `basic_follow.py` and test any speed experiment separately.
+- **Link:** [Build plan](../final%20project%20code/BUILD_PLAN.md), [basic follower](../final%20project%20code/basic_follow.py)
+
+### D30. Steer toward measured tape on curves
+- **Date:** 2026-11-19
+- **Subsystem:** Downward-camera steering
+- **Observed symptom:** In the follow-up floor test, the rover tracked straights fairly well but went off on curves, sometimes appearing to continue straight. Apparent speed changes were reported. The exact command and camera frame at the missed curve were not captured.
+- **Suspected cause:** The straight fit through the entire contour can cut across a bend and produce a small steering error despite a large local displacement. A separate possibility is tape loss at the curve. During a short loss the rover holds its previous wheel speeds, which can be a straight command. The basic follower only opens the downward camera.
+- **Change tried:** Aim at the measured center of the tape near the existing lookahead row, taking the median of up to five neighboring row centers. Retain the fitted slope for the optional angle weight. Show the measured error or tape loss alongside the current command in the basic follower's mask window.
+- **Observed result:** Synthetic mirrored curves produced errors greater than **60 px** toward the visible tape, where the old straight fit gave errors below **30 px**. All **30 Python tests** and the Nano and ESP32 simulation checks passed. The revised estimator still needs a floor run.
+- **Keep or revert:** Retest the same curve with the current flashed firmware. Use the mask overlay to distinguish a weak steering estimate from `HOLD` after tape loss.
+- **Link:** [Line estimate](../final%20project%20code/follow_line.py), [basic follower](../final%20project%20code/basic_follow.py), [curve regression](../final%20project%20code/test_follow_line.py)
+
+### D31. Tighten the forward steering arc on sharp bends
+- **Date:** 2026-11-19
+- **Subsystem:** ESP32 wheel speed mixing
+- **Observed symptom:** With D30, the rover tried to follow the first abrupt bend, drifted off the tape a little, then stopped. The mask command at the stop was not recorded.
+- **Suspected cause:** Steering may have started correctly but left too much speed on the inside wheels to follow the bend. Tape loss is consistent with the subsequent stop and has not been confirmed.
+- **Change tried:** Above **20 PWM** of steering correction, progressively reduce the inside wheel PWM while keeping the same outside wheel command. At **+60 px** of error with the current gains, the left/right command changes from **61/139** to **42/139 PWM**. The opposite error mirrors the command.
+- **Observed result:** All **30 Python tests**, Nano simulation, and ESP32 parser and steering checks passed. The tighter arc still needs a rover test.
+- **Keep or revert:** Keep for the next test. Reflash the downward ESP32 and retest the first bend. Record the command in the mask if the rover stops.
+- **Link:** [ESP32 steering](../final%20project%20code/pid_esp32/pid_esp32.ino), [steering simulation](../final%20project%20code/sim/sim_esp32_parse.cpp)
+
+### D32. Restore Part B lab steering and error settings
+- **Date:** 2026-11-19
+- **Subsystem:** Downward-camera error calculation and ESP32 PID
+- **Observed symptom:** With the tighter inside-wheel tuning from D31, the rover appeared to slow or stop and still had trouble following turns. The mask command at the failure was not recorded.
+- **Suspected cause:** The experiments changed both the target used for steering and the wheel behavior in a bend. The Part B lab can reverse the inside wheels once the error reaches **±30 px**. The experimental controller only slowed them.
+- **Change tried:** Matched the Part B files on disk. Restored mid-image offset plus `angle_weight × slope`, with `angle_weight = 0`. Restored `K_P/K_I/K_D = 0.75/0.00/0.10`, fixed PID step **0.2 s**, base PWM **100**, cap **255**, and left/right turn commands at **±30 px**. Retained the project color filters and one-second tape-loss timeout. The PID starts without a derivative kick after a stop or tape gap. Optional retrace only applies after forward commands.
+- **Observed result:** All **29 Python tests** and both firmware simulation suites passed. Tests check the midpoint error, optional slope weight, turn thresholds, and PID response. Floor result pending.
+- **Keep or revert:** Use the lab settings for the next comparison. Reflash the downward ESP32 and restart the basic follower on the same course.
+- **Link:** [Part B sources](../line_follow/partB_line_follow/), [project ESP32](../final%20project%20code/pid_esp32/pid_esp32.ino), [project follower](../final%20project%20code/follow_line.py)
+
+### D33. Add a bounded bend cue to the Part B midpoint error
+- **Date:** 2026-11-19
+- **Subsystem:** Downward-camera steering
+- **Observed symptom:** With D32, the rover followed most of the track. Abrupt and squiggly turns still took it off the tape, and it stopped even when it was physically close to the tape. The ground distance and loss duration were not measured.
+- **Suspected cause:** The global straight fit can smooth out a turn. Tape may also leave the camera view before the rover has turned enough.
+- **Change tried:** Retain the Part B midpoint error and add 35% of the measured shift from the middle row to the 35%-height row, capped at **±15 px**. Apply the cue only when tape is visible near both rows. Show elapsed loss time during `HOLD`. Continuous tape loss still triggers `LOST` after **1.0 s** with live frames.
+- **Observed result:** **30 Python tests** and both firmware simulations passed, including the mirrored sharp-bend regression. Floor result pending.
+- **Keep or revert:** Retest sharp and squiggly turns with the same flashed firmware. Record the mask and command at a miss.
+- **Link:** [Tape error](../final%20project%20code/follow_line.py), [basic follower](../final%20project%20code/basic_follow.py)
+
+### D34. Compare the same curve at lower base PWM
+- **Date:** 2026-11-19
+- **Subsystem:** ESP32 base speed
+- **Observed symptom:** The rover still went off track and stopped where some curves began. The tape mask and command at the stop were not recorded.
+- **Change tried:** Lowered base PWM from **100 to 90** for a one-variable comparison. Retained the Part B PID settings, the D33 bend cue, and the one-second tape-loss timer.
+- **Observed result:** All **30 Python tests** and both firmware simulation suites passed. Floor comparison pending.
+- **Keep or revert:** Check that both sides start at PWM 90, then repeat the same curve. Record whether it makes the bend and whether the mask shows a numeric error or `Tape lost | HOLD`. Use that result to decide whether front-camera speed prediction is worth testing.
+- **Link:** [ESP32 sketch](../final%20project%20code/pid_esp32/pid_esp32.ino)
+
+### D35. Restore drive power and tolerate slower HOLD updates
+- **Date:** 2026-11-19
+- **Subsystem:** ESP32 base PWM and tape-loss command handling
+- **Observed symptom:** At **90 PWM**, the operator reported the rover barely moved and still appeared to stop immediately off tape.
+- **Suspected cause:** 90 PWM may be below the loaded motor startup threshold. Code inspection also found that a gap over **200 ms** before or between `HOLD` messages could stop the rover independently of the laptop's one-second tape-loss timer. No frame timing was captured on the rover.
+- **Change tried:** Set base PWM to **105**, slightly above the Part B lab's **100**. Allow **400 ms** between hold updates. Keep the laptop tape-loss timer at **1.0 s**, the ESP32 hold cap at **1.4 s**, and the Nano watchdog at **500 ms**. Retain the lab PID gains and the D33 bend cue for comparison.
+- **Observed result:** All **30 Python tests** and both firmware simulations passed. The ESP32 timing checks cover delayed updates and stale commands. Floor result pending.
+- **Link:** [ESP32 sketch](../final%20project%20code/pid_esp32/pid_esp32.ino), [Part B lab sketch](../line_follow/partB_line_follow/pid_esp32/pid_esp32.ino)

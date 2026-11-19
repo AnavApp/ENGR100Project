@@ -5,7 +5,6 @@ Run from this folder:  python -m unittest test_follow_line -v
 
 import csv
 import os
-import socket
 import tempfile
 import unittest
 from unittest import mock
@@ -90,6 +89,27 @@ class TapeTests(unittest.TestCase):
         cv2.rectangle(img, (40, 100), (280, 140), BGR['yellow'], -1)
         self.assertTrue(fl.detect_arrival(hsv(img)))
 
+    def test_lab_error_at_image_midpoint_with_optional_slope_weight(self):
+        img = floor()
+        cv2.line(img, (60, 0), (180, H - 1), BGR['green'], 20)
+        mask, contour, _ = fl.find_tape(hsv(img), 'green', False)
+        for weight in (0, 65):
+            with mock.patch.object(fl, 'angle_weight', weight), \
+                 mock.patch.object(fl, 'CURVE_LOOKAHEAD_WEIGHT', 0):
+                error, offset, slope, _, _ = fl.line_error(img.shape, mask, contour)
+                self.assertAlmostEqual(offset, 40, delta=2)
+                self.assertAlmostEqual(error, offset + weight * slope)
+
+    def test_curve_cue_steers_toward_bend_with_bounded_correction(self):
+        for direction in (-1, 1):
+            img = floor()
+            path = np.array([(160 + direction * 70, 60), (160 + direction * 70, 84),
+                             (160, 120), (160, 239)], dtype=np.int32)
+            cv2.polylines(img, [path], False, BGR['green'], 16)
+            mask, contour, _ = fl.find_tape(hsv(img), 'green', False)
+            error, offset, *_ = fl.line_error(img.shape, mask, contour)
+            self.assertAlmostEqual(error - offset, -direction * fl.MAX_CURVE_CORRECTION_PX)
+
     def test_trunk_then_commit(self):
         black = [((0, 0, 0), (179, 255, 60))]
         with mock.patch.object(fl, 'TRUNK_COLOR', black):
@@ -139,27 +159,18 @@ class RouteStateTests(unittest.TestCase):
     """Runs follow_line() on a scripted sequence of frames and checks what is sent."""
 
     def run_route(self, frames, keys=None, stats=None):
-        ours, theirs = socket.socketpair()
-        ours.setblocking(False)
-        theirs.setblocking(False)
         keys = list(keys or [])
+        sent = []
+        frame_times = (i / 4 for i in range(len(frames)))
         with mock.patch.object(cv2, 'VideoCapture', return_value=FakeVideo(frames)), \
              mock.patch.object(cv2, 'imshow'), mock.patch.object(cv2, 'destroyAllWindows'), \
              mock.patch.object(cv2, 'waitKey', side_effect=lambda *_: keys.pop(0) if keys else -1), \
+             mock.patch.object(fl.time, 'monotonic', side_effect=frame_times), \
+             mock.patch.object(fl, 'drain', return_value=None), \
+             mock.patch.object(fl, 'send', side_effect=lambda _, msg: sent.append(msg)), \
              mock.patch('builtins.print'):
-            result = fl.follow_line(ours, 'green', stats)
-        sent = b""
-        while True:
-            try:
-                chunk = theirs.recv(65536)
-            except BlockingIOError:
-                break
-            if not chunk:
-                break
-            sent += chunk
-        ours.close()
-        theirs.close()
-        return result, sent.decode().split()
+            result = fl.follow_line(mock.Mock(), 'green', stats)
+        return result, sent
 
     def test_full_route(self):
         on = tape(floor(), 'green')
@@ -172,14 +183,21 @@ class RouteStateTests(unittest.TestCase):
         self.assertEqual(msgs[:3], ['STOP'] * 3)               # waits for 3 good frames
         self.assertRegex(msgs[3], r'^-?\d+\.\d\d$')            # then drives
         lost_at = msgs.index('LOST')
-        self.assertTrue(all(m.replace('.', '').lstrip('-').isdigit() for m in msgs[3:lost_at]))
-        self.assertEqual(lost_at, 4 + 4)                       # 4 dropout frames keep steering, 5th -> LOST
+        self.assertEqual(msgs[4:lost_at], ['HOLD'] * 4)
+        self.assertEqual(lost_at, 4 + 4)                       # one second after the first missing frame
         after_lost = msgs[lost_at + 1:]
         self.assertEqual(after_lost[:3], ['STOP'] * 3)         # stopped until tape seen 3 frames
         self.assertIn('ARRIVED', msgs)
         arrived_at = msgs.index('ARRIVED')
         self.assertTrue(all(m == 'STOP' for m in msgs[arrived_at + 1:]))  # stays stopped
         self.assertEqual(msgs[-1], 'STOP')
+
+    def test_short_tape_gap_keeps_steering(self):
+        on = tape(floor(), 'green')
+        _, msgs = self.run_route([on] * 4 + [floor()] * 4 + [on])
+        self.assertEqual(msgs[4:8], ['HOLD'] * 4)
+        self.assertRegex(msgs[8], r'^-?\d+\.\d\d$')
+        self.assertNotIn('LOST', msgs)
 
     def test_no_tape_never_drives(self):
         _, msgs = self.run_route([floor()] * 10)

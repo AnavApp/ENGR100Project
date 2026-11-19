@@ -25,7 +25,7 @@ int main() {
 
   // Right boost: 0 stays stopped, high values capped at 255
   send("100.00,0.00,w\r\n"); run(5); CHECK(g_pwm[5] == 100 && g_pwm[6] == 0);
-  send("100.00,250.00,w\r\n"); run(5); CHECK(g_pwm[6] == 255);
+  send("100.00,300.00,w\r\n"); run(5); CHECK(g_pwm[6] == 255);
 
   // STOP still works
   send("STOP\r\n"); run(5); CHECK(g_pwm[5] == 0 && g_pwm[6] == 0);

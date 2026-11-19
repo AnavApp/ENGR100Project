@@ -43,7 +43,7 @@ const unsigned int ARRIVED_HZ = 3200;    // 2 x 100 ms
 //   Right side still lags or starts late  -> raise it (steps of 10-20)
 //   Rover veers LEFT on straight tape      -> right side now too fast, lower it
 // Set to 0 to turn the boost off once the friction is fixed.
-const int RIGHT_BOOST = 60;
+const int RIGHT_BOOST = 0;  // Lab baseline: use the commanded PWM on both sides.
 
 bool carMoving = false;
 bool obstacleLatched = false;

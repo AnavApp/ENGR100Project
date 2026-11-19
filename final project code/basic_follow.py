@@ -6,6 +6,7 @@ import time
 import cv2
 
 from follow_line import (
+    LOSS_TIMEOUT_S,
     REACQUIRE_FRAMES,
     TAPE_COLORS,
     drain,
@@ -17,9 +18,6 @@ from follow_line import (
     socket_setup,
 )
 
-# Keep the tape-loss timeout below the ESP32's 350 ms retrace limit so
-# a normal frame interval still fits between the timeout and the limit.
-LOSS_TIMEOUT_S = 0.20
 MAX_RETRACE_S = 0.35
 
 
@@ -78,10 +76,15 @@ def drive(sock, cap, color, allow_retrace):
             estimate = line_error(frame.shape, mask, contour)[0]
             if math.isfinite(estimate):
                 error = estimate
+        command = recovery.command(error, now)
+        tape_status = "Tape lost" if error is None else f"Tape error: {error:+.0f} px"
+        if command == "HOLD":
+            tape_status += f" {now - recovery.missing_since:.2f}s"
+        cv2.putText(mask, f"{tape_status} | {command or 'RETRACE'}", (8, 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, 160, 1)
         cv2.imshow("Tape Mask", mask)
         if cv2.waitKey(1) & 0xFF == ord("q"):
             return
-        command = recovery.command(error, now)
         if command is not None:
             send(sock, command)
 

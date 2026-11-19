@@ -28,13 +28,15 @@ WiFiServer server(port);
 
 void startCameraServer();
 
-// define PID control constants
+// Part B lab steering constants
 #define K_P 0.75
 #define K_I 0.00
 #define K_D 0.10
-#define BASE_SPEED 100
+#define INTEGRAL_LIMIT 200.0f
+#define BASE_SPEED 105  // Slightly above the lab's 100 PWM baseline.
 #define TOP_SPEED 255
-#define INFLECTION_POINT 30.0
+#define INFLECTION_POINT 30.0f
+#define PID_DT 0.2f
 
 void cameraServerSetup() {
   camera_config_t config = {};
@@ -117,16 +119,6 @@ void WiFiSetup() {
 #endif
 }
 
-// PID memory. Kept outside pid_control() so it can be cleared whenever the
-// rover stops; otherwise the first error after a stop makes a big D-term kick.
-float integral = 0;
-float lastError = 0;
-
-void reset_pid() {
-  integral = 0;
-  lastError = 0;
-}
-
 // True if s is a plain decimal number like "12.50" or "-3.1" (what follow_line.py sends).
 bool is_number(const String &s) {
   int start = (s.length() > 0 && s[0] == '-') ? 1 : 0;
@@ -145,34 +137,23 @@ bool is_number(const String &s) {
   return sawDigit;
 }
 
-float pid_control(float error, float dt) {
-
-  // TODO: compute error integral (error accumulation scaled by time)
-  integral += error * dt;
-
-  // TODO: compute error derivative (derivative approximation)
-  float derivative = (error - lastError) / dt;
-
-  // TODO: compute output (sum of scaled P, I, D error values)
-  float output = K_P * error + K_I * integral + K_D * derivative;
-
-  // keep last value, return computed output
-  lastError = error;
-  return output;
-}
-
-char determine_direction(float cte) {
-  if (cte >= INFLECTION_POINT) {
-    return 'a'; // turn left
+// Match the lab control law and reset its history after a stop or tape gap.
+char steering_speeds(float error, bool continuing, int &left, int &right) {
+  static float integral = 0.0f;
+  static float previousError = 0.0f;
+  if (!continuing) {
+    integral = 0.0f;
+    previousError = error;
   }
-
-  else if (cte <= -INFLECTION_POINT) {
-    return 'd'; // turn right
-  }
-
-  else {
-    return 'w'; // go forward
-  }
+  integral = constrain(integral + error * PID_DT, -INTEGRAL_LIMIT, INTEGRAL_LIMIT);
+  const float derivative = (error - previousError) / PID_DT;
+  previousError = error;
+  const float correction = K_P * error + K_I * integral + K_D * derivative;
+  left = constrain(BASE_SPEED - correction, 0.0f, float(TOP_SPEED));
+  right = constrain(BASE_SPEED + correction, 0.0f, float(TOP_SPEED));
+  if (error >= INFLECTION_POINT) return 'a';
+  if (error <= -INFLECTION_POINT) return 'd';
+  return 'w';
 }
 
 void setup() {
@@ -197,18 +178,25 @@ void setup() {
 // The baseline follower holds the last wheel pair during a brief tape dropout.
 // Retracing reverses that same pair for the elapsed time since the last sighting.
 const unsigned long MAX_RETRACE_MS = 350;
-const unsigned long HOLD_FRESH_MS = 200;
+const unsigned long PID_FRESH_MS = 200;
+const unsigned long HOLD_FRESH_MS = 400;  // Still below the Nano's 500 ms watchdog.
+// Allow the laptop to observe a full second of tape loss plus frame latency.
+const unsigned long MAX_HOLD_MS = 1400;
+
+bool hold_is_fresh(unsigned long commandAge, unsigned long tapeAge) {
+  return commandAge <= HOLD_FRESH_MS && tapeAge < MAX_HOLD_MS;
+}
 unsigned long lastTapeMs = 0;
 unsigned long lastMotionMs = 0;
 unsigned long reverseStartedMs = 0;
 unsigned long reverseDurationMs = 0;
 bool canHold = false;
 bool holding = false;
-String heldLeft, heldRight, heldDirection;
+String heldLeft, heldRight;
+char heldDirection = 'w';
 
 void stop_motion(const String &command) {
   Serial.println(command);
-  reset_pid();
   canHold = false;
   holding = false;
   reverseDurationMs = 0;
@@ -225,8 +213,7 @@ void loop() {
       if (reverseDurationMs && millis() - reverseStartedMs >= reverseDurationMs) {
         stop_motion("STOP");
       }
-      if (holding && (millis() - lastMotionMs > HOLD_FRESH_MS ||
-                      millis() - lastTapeMs > MAX_RETRACE_MS)) {
+      if (holding && !hold_is_fresh(millis() - lastMotionMs, millis() - lastTapeMs)) {
         stop_motion("STOP");
       }
       if (client.available()) {                     // If there's bytes to read from the client, get input
@@ -259,8 +246,9 @@ void loop() {
           continue;
         }
 
-        if (raw_input == "HOLD" && canHold && millis() - lastMotionMs <= HOLD_FRESH_MS
-            && millis() - lastTapeMs < MAX_RETRACE_MS) {
+        const unsigned long receivedAt = millis();
+        if (raw_input == "HOLD" && canHold &&
+            hold_is_fresh(receivedAt - lastMotionMs, receivedAt - lastTapeMs)) {
           Serial.println(heldLeft + "," + heldRight + "," + heldDirection);
           lastMotionMs = millis();
           holding = true;
@@ -270,12 +258,12 @@ void loop() {
         if (raw_input == "RETRACE") {
           const unsigned long now = millis();
           const unsigned long duration = now - lastTapeMs;
-          const bool canRetrace = holding && now - lastMotionMs <= HOLD_FRESH_MS
-                                  && duration > 0 && duration <= MAX_RETRACE_MS;
+          const bool canRetrace = holding && heldDirection == 'w' && now - lastMotionMs <= HOLD_FRESH_MS
+                                  && duration > 0 && duration <= MAX_HOLD_MS;
           stop_motion("LOST");
           if (canRetrace) {
             reverseStartedMs = now;
-            reverseDurationMs = duration;
+            reverseDurationMs = min(duration, MAX_RETRACE_MS);
             Serial.println(heldLeft + "," + heldRight + ",s");
           }
           continue;
@@ -293,22 +281,15 @@ void loop() {
           continue;
         }
 
-        float cte = raw_input.toFloat(); // convert raw_input into the actual cte float
-        float dt = 0.2; // set to 0.2 for stability
-
-        float left_factor = 1.0; // if robot leans right, increase left factor
-        float right_factor = 1.0; // if robot leans left, increase right factor
-
-        float speed_correction = pid_control(cte, dt); // perform PID control on received cte BEST VALUE: 0.25
-        float left_side_speed = constrain(BASE_SPEED - speed_correction * left_factor, 0, TOP_SPEED);
-        float right_side_speed = constrain(BASE_SPEED + speed_correction * right_factor, 0, TOP_SPEED);
-
-        char direction = determine_direction(cte); // determine how to shift the car's movement based on CTE
-
-        heldLeft = String(left_side_speed);
-        heldRight = String(right_side_speed);
-        heldDirection = String(direction);
-        lastTapeMs = lastMotionMs = millis();
+        int leftSpeed, rightSpeed;
+        const unsigned long tapeTime = millis();
+        const unsigned long elapsed = tapeTime - lastTapeMs;
+        // Start fresh after stops, tape gaps, or stale measurements.
+        const bool continuing = canHold && !holding && elapsed <= PID_FRESH_MS;
+        heldDirection = steering_speeds(raw_input.toFloat(), continuing, leftSpeed, rightSpeed);
+        heldLeft = String(leftSpeed);
+        heldRight = String(rightSpeed);
+        lastTapeMs = lastMotionMs = tapeTime;
         canHold = true;
         holding = false;
         String pid_cmd = heldLeft + "," + heldRight + "," + heldDirection;

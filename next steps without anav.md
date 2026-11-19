@@ -10,6 +10,18 @@ For Soham, Carson, Fionn and the AI assistants you work with. Written at the end
 
 ---
 
+## 2026-11-19 update
+
+- The one-second tape-loss delay helped on the rover. The team reported good obstacle stops while driving. Measure the bumper gap on the next run.
+- The larger orange contour threshold was reverted after poor steering. The current minimum is **400 px²**. Flickering floor detections are still an open issue.
+- The D30 and D31 floor runs still missed curves. D32 restores the Part B midpoint error and PID settings, including inside-wheel reversal at ±30 px. Flash the current downward ESP32, then run `python basic_follow.py --color orange` on the same straight and turn. Flash the Nano only if it still has the previous motor baseline.
+- Record turn completion, overshoot, camera dropouts, and the command shown in the mask if it stops. Check front-camera tape visibility before implementing separate speed prediction.
+- D32 followed most of the track. D33 adds a bounded downward-camera bend cue for the abrupt turns that still failed. Restart the Python follower with D32 firmware already loaded.
+- D34 barely moved at 90 PWM. D35 raises base PWM to 105 and allows 400 ms between HOLD updates. Reflash the downward ESP32 and confirm both sides start before repeating the curve.
+- The current Python check is `python -m unittest test_basic_follow test_follow_line` from `final project code` (30 tests). Run `bash sim/run.sh` there for the Nano and ESP32 simulations.
+
+See the [November 19 daily entry](docs/daily-log.md#2026-11-19) and [D26–D35](docs/decision-log.md#d26-use-a-one-second-tape-loss-delay-and-recheck-lab-motor-speeds). The sections below record the November 18 handoff.
+
 ## 1. Where things stand
 
 | Part | Status |
