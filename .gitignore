@@ -23,3 +23,4 @@ tmp/
 # Python / build output
 .venv/
 build/
+net_check_log.txt

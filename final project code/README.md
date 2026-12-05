@@ -100,6 +100,7 @@ Obstacle stops happen on the Nano, which does not report them to the laptop, so 
 | File | Use |
 |---|---|
 | `TEST_CHECKLIST.md` | Step-by-step rover tests with blanks to fill in; works offline on ENGR100-400 |
+| `color_calibrator.py` | **Automatic** color range: hold the camera over the tape, box it, then show bare floor; it picks the range and can write it into `follow_line.py`: `python color_calibrator.py orange --write` (`yellow` updates `ARRIVAL_COLOR`; `--front` for marker circles) |
 | `hsv_tuner.py` | Sliders on the live camera for calibrating a tape color: `python hsv_tuner.py green` (`--front` for marker circles). Press `q`, then copy the printed line over that color's line in `TAPE_COLORS` |
 | `stream_fps.py` | Measures a camera's raw frame rate: `python stream_fps.py` (downward) or `python stream_fps.py front`. Normal is about 18–20 FPS |
 

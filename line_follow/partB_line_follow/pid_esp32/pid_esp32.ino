@@ -1,5 +1,7 @@
 #include "esp_camera.h"
 #include <WiFi.h>
+#include "soc/soc.h"            // for turning off the brownout reset (added 2026-12-03)
+#include "soc/rtc_cntl_reg.h"
 
 // Select camera model
 #define CAMERA_MODEL_AI_THINKER // Has PSRAM
@@ -18,11 +20,11 @@ WiFiServer server(port);
 void startCameraServer();
 
 // define PID control constants
-#define K_P 0.75
+#define K_P 0.90   // 2026-12-03: was 0.75; turn harder at the end of the oval
 #define K_I 0.00
-#define K_D 0.10
-#define BASE_SPEED 100
-#define TOP_SPEED 255
+#define K_D 0.25   // 2026-12-03: was 0.15; damp the overcorrection (flung left after the right turn)
+#define BASE_SPEED 95   // 2026-12-03: was 100. Slower so the end of the oval turn is tracked; use 95 if it barely moves
+#define TOP_SPEED 180   // 2026-12-03: was 255; wheels sprinted when the error spiked
 #define INFLECTION_POINT 30.0
 
 void cameraServerSetup() {
@@ -57,6 +59,10 @@ void cameraServerSetup() {
   // Use PSRAM if available
   if (psramFound()) {
     config.fb_location = CAMERA_FB_IN_PSRAM;
+    // 2026-12-03: two frame buffers, always send the newest frame. The camera
+    // captures the next frame while the last one is still going out over Wi-Fi.
+    config.fb_count = 2;
+    config.grab_mode = CAMERA_GRAB_LATEST;
   }
   else {
     config.fb_location = CAMERA_FB_IN_DRAM;
@@ -83,6 +89,7 @@ void WiFiSetup() {
   WiFi.mode(WIFI_STA);
   Serial.println(WiFi.config(local_IP, gateway, subnet) ? "Ready" : "Failed!");
   WiFi.begin(ssid_STA, password_STA);
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // added 2026-12-03: smaller current spikes (default 19.5 dBm)
 
   Serial.print("Connecting to WiFi");
   while (WiFi.status() != WL_CONNECTED) {
@@ -135,6 +142,9 @@ char determine_direction(float cte) {
 }
 
 void setup() {
+  // added 2026-12-03: the board kept restarting with "Brownout detected" when
+  // Wi-Fi started. Turn off the brownout reset so short voltage dips don't reboot it.
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
   // Put your setup code here, to run once:
   Serial.begin(115200);
 

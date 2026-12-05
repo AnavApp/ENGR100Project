@@ -3,15 +3,29 @@ import socket
 import numpy as np
 import time
 import select
+import threading
 
 LINE_FOLLOW_IP = '192.168.50.227'
 TCP_PORT = 5005
 
 line_follow_url='http://' + LINE_FOLLOW_IP + '/stream'
 
-low_orange = np.array([0, 0, 20], dtype=np.uint8)
-high_orange = np.array([70, 255, 255], dtype=np.uint8)
-angle_weight = 0
+# Orange tape HSV range.
+# BASELINE (original Lab 6 values that worked). To go back, uncomment these two
+# lines and comment out the CALIBRATED lines below.
+# low_orange = np.array([0, 0, 20], dtype=np.uint8)
+# high_orange = np.array([70, 255, 255], dtype=np.uint8)
+
+# CALIBRATED with final project code/color_calibrator.py (2026-12-03)
+low_orange = np.array([25, 0, 91], dtype=np.uint8)
+high_orange = np.array([75, 255, 255], dtype=np.uint8)
+angle_weight = 65
+
+# 2026-12-03: guards against wild steering when the tape is lost or on sharp bends
+MIN_TAPE_AREA = 300      # px; smaller blobs are floor specks, not tape (lab: any size > 0)
+MAX_ANGLE_ERROR = 2.5    # cap on the slope term (about 68 deg); steep fits blew up the error
+MAX_ERROR = 160          # cap on the combined error (half the 320 px frame width)
+LOST_STOP_S = 0.5        # tape missing this long -> send STOP (lab: kept the last command forever)
 
 def socket_setup():
     line_follow_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -36,28 +50,87 @@ def recv_line(sock):
         data += chunk
     return data.decode().strip()
 
+class FrameGrabber:
+    """Added 2026-12-03. Reads the camera stream in the background and keeps only
+    the newest frame, so the follower never steers from old, buffered frames."""
+
+    def __init__(self, url):
+        self.cap = cv2.VideoCapture(url)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.cond = threading.Condition()
+        self.ok, self.frame = True, None
+        self.seq = 0          # frames received from the camera
+        self.read_seq = 0     # newest frame handed to the follower
+        self.skipped = 0      # frames replaced before the follower got to them
+        self.running = True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while self.running:
+            ok, frame = self.cap.read()
+            with self.cond:
+                self.ok, self.frame = ok, frame
+                self.seq += 1
+                self.cond.notify()
+            if not ok:
+                break
+
+    def read(self, timeout=3.0):
+        """Wait for a frame newer than the last one returned (up to timeout seconds)."""
+        with self.cond:
+            if not self.cond.wait_for(lambda: self.seq != self.read_seq, timeout):
+                return False, None
+            self.skipped += self.seq - self.read_seq - 1
+            self.read_seq = self.seq
+            return self.ok, self.frame
+
+    def release(self):
+        self.running = False
+        self.thread.join(timeout=1.0)
+        self.cap.release()
+
+def drain_replies(sock):
+    """Added 2026-12-03. Throw away the ESP32's debug replies. The lab code never
+    read them, so they piled up and could stall the ESP32 during a long run."""
+    try:
+        while sock.recv(4096):
+            pass
+    except (BlockingIOError, InterruptedError):
+        pass
+
 def follow_line(sock):
-    vid = cv2.VideoCapture(line_follow_url)
+    vid = FrameGrabber(line_follow_url)
 
     # FPS counter: count frames and recompute the rate once per second
     fps = 0.0
     fps_frame_count = 0
     fps_start_time = time.time()
+    last_frame_time = time.time()
+    last_seen_time = time.time()   # when the tape was last found
+    stopped_for_loss = False
 
     while True:
-        # Capture current frame from ESP32
+        # Capture current frame from ESP32 (newest one; waits up to 3 s)
         ret, frame = vid.read()
         if not ret:
             print("Couldn't read frame. Killing program.")
             sock.sendall(b"STOP\n")
             break
+        drain_replies(sock)
+
+        # Time since the previous frame. Long gaps are dropped/late frames.
+        now = time.time()
+        frame_gap_ms = (now - last_frame_time) * 1000
+        last_frame_time = now
+        slow = "  <-- SLOW FRAME" if frame_gap_ms > 150 else ""
 
         # Update FPS
         fps_frame_count += 1
         elapsed = time.time() - fps_start_time
         if elapsed >= 1.0:
             fps = fps_frame_count / elapsed
-            print(f"FPS: {fps:.1f}")
+            print(f"FPS: {fps:.1f}  (frames skipped because the laptop was busy: {vid.skipped})")
             fps_frame_count = 0
             fps_start_time = time.time()
 
@@ -82,7 +155,7 @@ def follow_line(sock):
         # Take the largest contour. Filters out some false positives
         if gray_threshold_contours:
             bestContour = max(gray_threshold_contours, key=cv2.contourArea)
-            if cv2.contourArea(bestContour) == 0:
+            if cv2.contourArea(bestContour) < MIN_TAPE_AREA:
                 bestContour = None
         else:
             bestContour = None
@@ -111,10 +184,10 @@ def follow_line(sock):
                 offset_error = center_of_frame[0] - x_ref
 
                 # Angle error (slope relative to vertical)
-                angle_error = slope
+                angle_error = float(np.clip(slope, -MAX_ANGLE_ERROR, MAX_ANGLE_ERROR))
 
                 # Combined error
-                error = offset_error + angle_weight * angle_error
+                error = float(np.clip(offset_error + angle_weight * angle_error, -MAX_ERROR, MAX_ERROR))
 
                 # Draw detected contour
                 cv2.putText(frame, "Line: FOUND", (0, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
@@ -130,11 +203,21 @@ def follow_line(sock):
                 # Display errors
                 cv2.putText(frame, f"Offset error: {offset_error:.1f}  Angle error: {angle_error:.2f}", (0, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255))
                 cv2.putText(frame, f"Combined error: {error:.1f}", (0, 65), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255))
-                print(f"Offset error: {offset_error:.1f}, Angle error: {angle_error:.3f}, Combined error: {error:.1f}")
+                print(f"Offset error: {offset_error:.1f}, Angle error: {angle_error:.3f}, Combined error: {error:.1f}, "
+                      f"FPS: {fps:.1f}, gap: {frame_gap_ms:.0f} ms{slow}")
 
                 sock.sendall((str(error) + "\n").encode("utf-8"))
+                last_seen_time = time.time()
+                if stopped_for_loss:
+                    print("Tape found again, driving.")
+                    stopped_for_loss = False
             else:
                 cv2.putText(frame, "Line: NOT FOUND", (0, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 2)
+                print(f"Line NOT FOUND, FPS: {fps:.1f}, gap: {frame_gap_ms:.0f} ms{slow}")
+                if not stopped_for_loss and time.time() - last_seen_time > LOST_STOP_S:
+                    sock.sendall(b"STOP\n")
+                    stopped_for_loss = True
+                    print(f"Tape lost for {LOST_STOP_S} s: STOP sent.")
         except Exception as e:
             print(f"Exception incurred: {e}")
             sock.sendall(b"STOP\n")
