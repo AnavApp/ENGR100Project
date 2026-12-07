@@ -42,7 +42,7 @@ int main() {
   drive(300, TURN); CHECK(turning());
 
   // 5. Obstacle: stop + tone, ignore commands, don't resume old move
-  dist(1, 12); drive(100, TURN);
+  dist(1, STOP_CM - 2); drive(100, TURN);
   CHECK(g_pwm[5] == 0 && g_pwm[6] == 0); CHECK(obstacleLatched); CHECK(g_tone_hz == 2700);
   drive(1000, TURN); CHECK(g_pwm[5] == 0);
   dist(1, 999); drive(300, TURN); CHECK(g_pwm[5] == 0);   // not clear long enough
@@ -52,11 +52,20 @@ int main() {
   drive(100, TURN); CHECK(straight95());
   drive(250, TURN); CHECK(turning());
 
-  // 6. 16 cm doesn't stop; 15 cm does (sensor 2)
-  dist(2, 16); drive(300, STRAIGHT); CHECK(straight95()); CHECK(!obstacleLatched);
-  dist(2, 15); drive(100, STRAIGHT); CHECK(g_pwm[5] == 0); CHECK(obstacleLatched);
-  dist(2, 18); drive(1000, STRAIGHT); CHECK(obstacleLatched);   // 15-20 cm: stays stopped
+  // 6. just above STOP_CM doesn't stop; STOP_CM does (sensor 2)
+  dist(2, STOP_CM + 1); drive(300, STRAIGHT); CHECK(straight95()); CHECK(!obstacleLatched);
+  dist(2, STOP_CM); drive(100, STRAIGHT); CHECK(g_pwm[5] == 0); CHECK(obstacleLatched);
+  dist(2, (STOP_CM + CLEAR_CM) / 2 + 1); drive(1000, STRAIGHT); CHECK(obstacleLatched);   // between STOP_CM and CLEAR_CM: stays stopped
   dist(2, 999);
+
+  // 7. Wi-Fi safety stop: messages stop while moving -> stop after 0.5 s
+  drive(1500, TURN); CHECK(!obstacleLatched); CHECK(turning());   // let section 6's obstacle clear
+  run(450); CHECK(turning());                       // short gap: keeps going
+  run(100); CHECK(g_pwm[5] == 0 && g_pwm[6] == 0); // 0.5 s silence: stopped
+  run(2000); CHECK(g_pwm[5] == 0);                  // stays stopped
+  drive(50, TURN); CHECK(turning());                // messages back: drives again
+  // slow frames (250 ms apart) don't trigger it
+  for (int i = 0; i < 8; i++) { send(TURN); run(250); } CHECK(turning());
 
   printf(fails ? "%d FAILED\n" : "v2 Nano sim: all checks passed\n", fails);
   return fails != 0;

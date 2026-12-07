@@ -1,24 +1,65 @@
+import argparse
 import cv2
+import os
 import socket
 import numpy as np
 import time
 import select
 import threading
 
-LINE_FOLLOW_IP = '192.168.50.227'
+LINE_FOLLOW_IP = '192.168.50.227'   # downward camera + PID (pid_esp32)
+MARKER_CAM_IP = '192.168.50.228'    # front camera (marker_cam_esp32), used only to pick the route
 TCP_PORT = 5005
 
 line_follow_url='http://' + LINE_FOLLOW_IP + '/stream'
+marker_url = 'http://' + MARKER_CAM_IP + '/stream'
 
-# Orange tape HSV range.
-# BASELINE (original Lab 6 values that worked). To go back, uncomment these two
-# lines and comment out the CALIBRATED lines below.
-# low_orange = np.array([0, 0, 20], dtype=np.uint8)
-# high_orange = np.array([70, 255, 255], dtype=np.uint8)
+# Turn the front camera's picture 180 degrees. True if the camera is mounted upside
+# down; set False if its picture already looks the right way up (2026-12-07: it did).
+MARKER_CAM_ROTATE_180 = False
 
-# CALIBRATED with final project code/color_calibrator.py (2026-12-03)
-low_orange = np.array([25, 0, 91], dtype=np.uint8)
-high_orange = np.array([75, 255, 255], dtype=np.uint8)
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# Tape HSV ranges, one entry per route color. Each is a list of (low, high)
+# pairs; red needs two because its hue wraps around 0/179.
+# Calibrate with:  python color_calibrator.py <color> --write
+TAPE_COLORS = {
+    # orange BASELINE (original Lab 6 values that worked); to go back, swap with the line below
+    # 'orange': [((0, 0, 20), (70, 255, 255))],
+    'orange': [((31, 30, 86), (81, 255, 255))],   # color_calibrator.py 2026-12-06
+    'red': [((10, 10, 55), (64, 255, 255))],   # color_calibrator.py 2026-12-06
+    'green': [((48, 21, 72), (74, 255, 255))],   # color_calibrator.py 2026-12-06
+    'blue': [((110, 10, 56), (169, 255, 255))],   # color_calibrator.py 2026-12-06
+}
+
+# Colors of the route sign seen by the front camera (colored tape on a wooden block
+# at the far end of the track). Calibrate from the start position with:
+#   python color_calibrator.py <color> --front --write
+MARKER_COLORS = {
+    'red': [((0, 38, 103), (52, 255, 255)), ((173, 38, 103), (179, 255, 255))],   # color_calibrator.py 2026-12-07
+    'green': [((69, 88, 56), (84, 255, 255))],   # color_calibrator.py 2026-12-07
+    'blue': [((91, 64, 96), (105, 255, 255))],   # color_calibrator.py 2026-12-07
+}
+
+# Route sign detection
+MARKER_MIN_AREA = 150          # px; the sign's colored patch must be at least this big
+MARKER_MIN_FILL = 0.7          # share of its rotated bounding box the patch fills (solid tape, not specks)
+# Only look for the sign in this band of the front camera picture (0 = top, 1 = bottom).
+# The colored branches on the floor show up low in the picture; the sign stands up at the
+# far end of the track. The band is drawn in the Route Selection window: if the sign is
+# outside it, move these.
+MARKER_BAND = (0.0, 0.6)
+MARKER_STABLE_FRAMES = 8       # same color this many frames in a row -> selected
+START_DELAY_S = 5              # after choosing, before driving (lab waited 5 s too)
+
+# Track layout: orange trunk first, then each route color branches off it.
+# Until the chosen color is in view, the rover follows orange AND the chosen color
+# (other route colors are ignored, so it drives past their branches). Once this many
+# pixels of the chosen color are in view, it follows only that color: that is the turn.
+TRUNK_COLOR = 'orange'
+FORK_SWITCH_AREA = 1500        # px (the camera picture is 320 x 240 = 76800 px)
+DRAW_COLORS = {'red': (0, 0, 255), 'green': (0, 255, 0), 'blue': (255, 0, 0), 'orange': (0, 165, 255)}
+
 angle_weight = 65
 
 # 2026-12-03: guards against wild steering when the tape is lost or on sharp bends
@@ -54,8 +95,9 @@ class FrameGrabber:
     """Added 2026-12-03. Reads the camera stream in the background and keeps only
     the newest frame, so the follower never steers from old, buffered frames."""
 
-    def __init__(self, url):
-        self.cap = cv2.VideoCapture(url)
+    def __init__(self, url, open_timeout_ms=None):
+        # open_timeout_ms: give up connecting after this long (OpenCV default 30 s)
+        self.cap = cv2.VideoCapture(url) if open_timeout_ms is None else open_stream(url, open_timeout_ms)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.cond = threading.Condition()
         self.ok, self.frame = True, None
@@ -99,7 +141,228 @@ def drain_replies(sock):
     except (BlockingIOError, InterruptedError):
         pass
 
-def follow_line(sock):
+def open_stream(url, timeout_ms=3000):
+    """Open a camera stream that gives up after timeout_ms of silence (OpenCV default: 30 s)."""
+    params = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, timeout_ms, cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout_ms]
+    try:
+        return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+    except (cv2.error, TypeError):
+        return cv2.VideoCapture(url)
+
+def make_mask(hsv, ranges):
+    """White where the pixel is inside any of the (low, high) HSV ranges."""
+    mask = None
+    for low, high in ranges:
+        m = cv2.inRange(hsv, np.array(low, dtype=np.uint8), np.array(high, dtype=np.uint8))
+        mask = m if mask is None else cv2.bitwise_or(mask, m)
+    return mask
+
+def draw_sign(frame, color, outline):
+    """Outline the detected sign: its exact contour, plus its rotated bounding rectangle."""
+    bgr = DRAW_COLORS[color]
+    cv2.drawContours(frame, [outline], -1, bgr, 2)
+    box = np.int32(cv2.boxPoints(cv2.minAreaRect(outline)))
+    cv2.drawContours(frame, [box], -1, (255, 255, 255), 1)
+
+def classify_marker(hsv):
+    """Route sign in view: (color, center, radius, outline) or None.
+    outline: the sign patch's contour, for drawing.
+
+    Largest solid red/green/blue patch inside MARKER_BAND. Ambiguous views
+    (two colors of about the same size) give None.
+    """
+    h = hsv.shape[0]
+    top, bottom = int(MARKER_BAND[0] * h), int(MARKER_BAND[1] * h)
+    kernel = np.ones((5, 5), np.uint8)
+    candidates = []
+    for color, ranges in MARKER_COLORS.items():
+        mask = make_mask(hsv, ranges)
+        mask[:top] = 0
+        mask[bottom:] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in contours:
+            area = cv2.contourArea(c)
+            if area < MARKER_MIN_AREA:
+                continue
+            rect = cv2.minAreaRect(c)
+            (_, _), (bw, bh), _ = rect
+            fill = area / (bw * bh) if bw * bh > 0 else 0
+            if fill >= MARKER_MIN_FILL:
+                (x, y), radius = cv2.minEnclosingCircle(c)
+                candidates.append((area, color, (int(x), int(y)), int(radius), c, rect))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda cand: cand[0], reverse=True)
+    best = candidates[0]
+    # Two different colors of about the same size: too ambiguous to pick
+    if len(candidates) > 1 and candidates[1][1] != best[1] and candidates[1][0] > 0.8 * best[0]:
+        return None
+    return best[1], best[2], best[3], best[4]
+
+def route_mask(hsv, color, committed):
+    """Mask of the tape to follow, and whether the rover has taken its branch.
+
+    Before the branch: orange trunk + chosen color. Once FORK_SWITCH_AREA pixels
+    of the chosen color are in view: only the chosen color, from then on.
+    No route chosen yet (color None): nothing is followed.
+    """
+    if color is None:
+        return np.zeros(hsv.shape[:2], np.uint8), False
+    mask = make_mask(hsv, TAPE_COLORS[color])
+    if color == TRUNK_COLOR:
+        return mask, True                    # orange-only test track
+    if not committed:
+        if cv2.countNonZero(mask) >= FORK_SWITCH_AREA:
+            committed = True
+        else:
+            mask = cv2.bitwise_or(mask, make_mask(hsv, TAPE_COLORS[TRUNK_COLOR]))
+    return mask, committed
+
+class SignWatcher:
+    """Live sign mode (--live-sign): keeps reading the front camera while the
+    rover runs. A sign color seen MARKER_STABLE_FRAMES frames in a row becomes
+    the route (it can change later when another sign is shown)."""
+
+    def __init__(self, grabber):
+        self.grabber = grabber          # anything with read(timeout) -> (ok, frame)
+        self.last_color, self.streak = None, 0
+        self.color = None               # current route from the sign
+        self.view = None                # latest front camera picture with overlay
+
+    def poll(self):
+        """Check the newest front camera frame (doesn't wait). Returns the route color."""
+        ok, frame = self.grabber.read(timeout=0)
+        if not ok or frame is None:
+            return self.color
+        if MARKER_CAM_ROTATE_180:
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+        frame = cv2.GaussianBlur(frame, (5, 5), 0)
+        found = classify_marker(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+        fh, fw = frame.shape[:2]
+        for f in MARKER_BAND:                # where the sign is looked for
+            y = min(int(f * fh), fh - 1)
+            cv2.line(frame, (0, y), (fw, y), (255, 255, 0), 1)
+        if found is None:
+            self.last_color, self.streak = None, 0
+            msg = f"Sign: none in view (keeping {self.color})" if self.color else "Sign: none in view"
+            cv2.putText(frame, msg, (0, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
+        else:
+            c, center, radius, outline = found
+            self.streak = self.streak + 1 if c == self.last_color else 1
+            self.last_color = c
+            draw_sign(frame, c, outline)
+            cv2.putText(frame, f"Sign: {c} {min(self.streak, MARKER_STABLE_FRAMES)}/{MARKER_STABLE_FRAMES}", (0, 40),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, DRAW_COLORS[c], 2)
+            if self.streak >= MARKER_STABLE_FRAMES:
+                self.color = c
+        route = f"{self.color} (locked)" if self.color else "none yet"
+        cv2.putText(frame, f"Route: {route}", (0, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    DRAW_COLORS.get(self.color, (255, 255, 255)), 2)
+        self.view = frame
+        return self.color
+
+def sign_test(grabber=None, max_loops=None):
+    """Stationary sign check (--sign-test): front camera only. The rover is never
+    connected, so it can't move. Shows the front camera with what it detects and
+    prints the sign color whenever it changes. q quits."""
+    grabber = grabber or FrameGrabber(marker_url, open_timeout_ms=10000)
+    if getattr(grabber, "cap", None) is not None and not grabber.cap.isOpened():
+        print(f"Front camera not available at {marker_url}.")
+        print("If net_check.sh shows .228 answering, its video is stuck on an old viewer (e.g. after")
+        print("switching Wi-Fi mid-stream): press RST on the front ESP32, wait 15 s, and run this again.")
+        grabber.release()
+        return None
+    signs = SignWatcher(grabber)
+    print("Sign test: the rover won't move. Hold a sign in the band between the cyan lines; q quits.")
+    seen, route, loops = "start", None, 0
+    last_frame = time.time()
+    while max_loops is None or loops < max_loops:
+        loops += 1
+        before = signs.view
+        signs.poll()
+        if signs.view is not before:
+            last_frame = time.time()
+        elif time.time() - last_frame > 5:
+            print("No frames from the front camera for 5 s: it dropped off. Run net_check.sh.")
+            break
+        if signs.last_color != seen:
+            seen = signs.last_color
+            print(f"Sees: {seen or 'no sign'}" + (f"  (route stays {signs.color})" if signs.color and seen != signs.color else ""))
+        if signs.color != route:
+            route = signs.color
+            print(f"DETECTED SIGN: {route} (same color {MARKER_STABLE_FRAMES} frames in a row)")
+        if signs.view is not None:
+            cv2.imshow("Front Camera (sign)", signs.view)
+        if (cv2.waitKey(30) & 0xFF) == ord('q'):
+            break
+    grabber.release()
+    cv2.destroyAllWindows()
+    return route
+
+def select_route(use_camera=True):
+    """Pick the route color from the sign at the end of the track: the same
+    color must be seen MARKER_STABLE_FRAMES frames in a row. Or press r/g/b
+    (o = orange) in the window. Returns the color, or None to quit.
+    The rover is not connected yet, so it stays still."""
+    cap = open_stream(marker_url) if use_camera else None
+    camera_ok = cap is not None and cap.isOpened()
+    if use_camera and not camera_ok:
+        print(f"Front camera not available at {marker_url}; press r, g, b or o in the window.")
+    else:
+        print("Reading the route sign with the front camera (or press r/g/b/o).")
+
+    keys = {ord('r'): 'red', ord('g'): 'green', ord('b'): 'blue', ord('o'): 'orange'}
+    last_color, streak, chosen = None, 0, None
+    while chosen is None:
+        if camera_ok:
+            ret, frame = cap.read()
+            if not ret:
+                print("Lost the front camera; press r, g, b or o in the window.")
+                camera_ok = False
+            elif MARKER_CAM_ROTATE_180:
+                frame = cv2.rotate(frame, cv2.ROTATE_180)
+        if camera_ok:
+            frame = cv2.GaussianBlur(frame, (5, 5), 0)
+            found = classify_marker(cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+            fh, fw = frame.shape[:2]
+            for f in MARKER_BAND:            # where the sign is looked for
+                y = min(int(f * fh), fh - 1)
+                cv2.line(frame, (0, y), (fw, y), (255, 255, 0), 1)
+            if found is None:
+                last_color, streak = None, 0
+            else:
+                color, center, radius, outline = found
+                streak = streak + 1 if color == last_color else 1
+                last_color = color
+                draw_sign(frame, color, outline)
+                cv2.putText(frame, f"{color} {streak}/{MARKER_STABLE_FRAMES}", (0, 40),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, DRAW_COLORS[color], 2)
+                if streak >= MARKER_STABLE_FRAMES:
+                    chosen = color
+        else:
+            frame = np.zeros((240, 320, 3), np.uint8)
+        cv2.putText(frame, "Route sign (or press r/g/b/o, q quits)", (0, 15),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
+        cv2.imshow("Route Selection", frame)
+
+        key = cv2.waitKey(1 if camera_ok else 50) & 0xFF
+        if key in keys:
+            chosen = keys[key]
+        elif key == ord('q'):
+            break
+
+    if cap is not None:
+        cap.release()        # front camera not needed while driving
+    cv2.destroyWindow("Route Selection")
+    cv2.waitKey(1)
+    return chosen
+
+def follow_line(sock, color='orange', signs=None):
+    """Follow the route color's tape. With signs (a SignWatcher, --live-sign), the
+    route starts as color (may be None = no route, rover stays still) and switches
+    whenever the front camera sees a new sign."""
     vid = FrameGrabber(line_follow_url)
 
     # FPS counter: count frames and recompute the rate once per second
@@ -109,6 +372,7 @@ def follow_line(sock):
     last_frame_time = time.time()
     last_seen_time = time.time()   # when the tape was last found
     stopped_for_loss = False
+    committed = False              # True once the rover has turned onto its color's branch
 
     while True:
         # Capture current frame from ESP32 (newest one; waits up to 3 s)
@@ -137,13 +401,22 @@ def follow_line(sock):
         # Blur the frame to reduce noise
         frame = cv2.GaussianBlur(frame, (5, 5), 0)
 
-        # Detect orange tape in HSV
+        # Detect the route's tape color in HSV
         hsv_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        gray_threshold = cv2.inRange(
-            hsv_frame,
-            low_orange,
-            high_orange
-        )
+        if signs is not None:
+            new_color = signs.poll()
+            if new_color != color:
+                print(f"Sign: {new_color} -> now following {new_color}.")
+                color, committed = new_color, False
+                stopped_for_loss = False
+                last_seen_time = time.time()
+            if signs.view is not None:
+                cv2.imshow("Front Camera (sign)", signs.view)
+
+        was_committed = committed
+        gray_threshold, committed = route_mask(hsv_frame, color, committed)
+        if committed and not was_committed and color != TRUNK_COLOR:
+            print(f"Fork: {color} branch in view, following {color} only.")
 
         # Fill small holes in detection
         hole_kernel = np.ones((5, 5), np.uint8)
@@ -217,7 +490,10 @@ def follow_line(sock):
                 if not stopped_for_loss and time.time() - last_seen_time > LOST_STOP_S:
                     sock.sendall(b"STOP\n")
                     stopped_for_loss = True
-                    print(f"Tape lost for {LOST_STOP_S} s: STOP sent.")
+                    if committed and color != TRUNK_COLOR:
+                        print(f"End of the {color} route (tape ended): STOP sent.")
+                    else:
+                        print(f"Tape lost for {LOST_STOP_S} s: STOP sent.")
         except Exception as e:
             print(f"Exception incurred: {e}")
             sock.sendall(b"STOP\n")
@@ -226,8 +502,10 @@ def follow_line(sock):
         cv2.circle(frame, (center_of_frame[0], center_of_frame[1]), 7, (255, 255, 255), -1)
         cv2.line(frame, (center_of_frame[0], 0), (center_of_frame[0], frame.shape[0]), (0, 255, 255), 2)
 
-        # Display FPS in the bottom-left corner
-        cv2.putText(frame, f"FPS: {fps:.1f}", (0, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
+        # Display FPS and route in the bottom-left corner
+        on = ("no route yet: show a sign" if color is None
+              else color if committed else f"{TRUNK_COLOR}, looking for {color}")
+        cv2.putText(frame, f"FPS: {fps:.1f}  On: {on}", (0, frame.shape[0] - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
 
         # Display the current video frame
         cv2.imshow("Current Line-Following Output", frame)
@@ -238,16 +516,51 @@ def follow_line(sock):
             break
 
     vid.release()
+    if signs is not None:
+        signs.grabber.release()
     sock.close()
     cv2.destroyAllWindows()
 
 def main():
-    time.sleep(5)
-    # Connect to both the line following and object detection ESP32s
+    parser = argparse.ArgumentParser(description="Follow the tape of the chosen route color.")
+    parser.add_argument("--color", choices=sorted(TAPE_COLORS),
+                        help="skip the front camera and use this route color")
+    parser.add_argument("--no-marker-cam", action="store_true",
+                        help="don't use the front camera; pick with r/g/b/o keys")
+    parser.add_argument("--sign-test", action="store_true",
+                        help="rover stays still: show the front camera and print the sign color it sees")
+    parser.add_argument("--live-sign", action="store_true",
+                        help="drive with no route at first; the route switches to each sign "
+                             "the front camera sees (wheels lifted: the rover can move)")
+    args = parser.parse_args()
+
+    if args.sign_test:
+        sign_test()
+        return
+
+    if args.live_sign:
+        # Front camera stays on the whole run; no route until a sign is seen
+        signs = SignWatcher(FrameGrabber(marker_url))
+        if not signs.grabber.cap.isOpened():
+            print(f"Front camera not available at {marker_url}: no sign will be seen (check net_check.sh).")
+        print("Live sign mode: show a sign to the front camera. Press q in a window to quit.")
+        line_following_sock = socket_setup()
+        follow_line(line_following_sock, args.color, signs)
+        return
+
+    # 1. Choose the route (rover not connected yet, so it stays still)
+    color = args.color or select_route(use_camera=not args.no_marker_cam)
+    if color is None:
+        print("No route chosen. Quitting.")
+        return
+    print(f"Route: {color}. Starting in {START_DELAY_S} s...")
+    time.sleep(START_DELAY_S)
+
+    # 2. Connect to the line following ESP32
     line_following_sock = socket_setup()
 
-    # start following the line
-    follow_line(line_following_sock)
+    # 3. Follow that color's tape
+    follow_line(line_following_sock, color)
 
 if __name__ == "__main__":
     main()

@@ -20,13 +20,20 @@ int topspeed = 255;
 #define ECHO2 A3   // Sensor 2 ECHO
 #define BUZZER_PIN 12   // passive buzzer: + leg here, other leg to GND
 
-const int STOP_CM = 15;                  // obstacle at or closer than this: stop
-const int CLEAR_CM = 20;                 // must read farther than this to clear
+const int STOP_CM = 5;                   // obstacle at or closer than this: stop (2026-12-07: was 15)
+const int CLEAR_CM = 10;                 // must read farther than this to clear (was 20; kept 5 cm above STOP_CM)
 const unsigned long CLEAR_HOLD_MS = 500; // ...for this long before driving again
 const unsigned long SONAR_PERIOD_MS = 30;    // sensors take turns, each every 60 ms
 const unsigned long ECHO_TIMEOUT_US = 12000; // about 2 m
 const int NO_ECHO_CM = 999;
 const unsigned int OBSTACLE_HZ = 2700;   // buzzer pitch while blocked
+
+// Wi-Fi safety stop (v2): the laptop sends a command every camera frame
+// (about every 50 ms). If nothing arrives for this long while the wheels are
+// turning (Wi-Fi dropped, laptop froze), stop. The next command drives again.
+const unsigned long WATCHDOG_MS = 500;
+bool carMoving = false;
+unsigned long lastCommandMs = 0;
 
 // Straight start (v2): for a short time after the rover starts moving, both
 // sides get the same speed (the average of the PID's left and right), so it
@@ -58,6 +65,7 @@ void Set_Speed(int Left, int Right)
   
   analogWrite(5,Left);    // Send a speed value (Left = 0-255) to Pin #5 for setting the rotation speed of the two left-side wheels.
   analogWrite(6,Right);   // Send a speed value (Right = 0-255) to Pin #6 for setting the rotation speed of the two right-side wheels.
+  carMoving = (Left > 0 || Right > 0);
 }
 
 void forward() {
@@ -96,6 +104,7 @@ void stopcar() {
   // Stop
   analogWrite (5, 0);          // Set the rotation speed of left-side wheels to "0".
   analogWrite (6, 0);          // Set the rotation speed of right-side wheels to "0".
+  carMoving = false;
 }
 
 // ----------------------------------------------------------- obstacle sensors
@@ -227,10 +236,14 @@ void loop() {
   // Put your main code here, to run repeatedly:
   sonarUpdate();      // v2: check the obstacle sensors every pass
   obstacleUpdate();
+  if (carMoving && millis() - lastCommandMs > WATCHDOG_MS) {
+    stopcar();        // v2: no messages for 0.5 s while moving -> Wi-Fi safety stop
+  }
 
   // v2: one command per pass (lab: while), so the sensors are never starved
   if (Serial.available()) {
     String pid_command = Serial.readStringUntil('\n');
+    lastCommandMs = millis();   // v2: any message from the ESP32 resets the safety timer
     pid_command.trim(); // Remove "\n" endline character
 
     // If STOP received, then stop the car motors
