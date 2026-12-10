@@ -21,14 +21,14 @@ MARKER_CAM_ROTATE_180 = False
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Tape HSV ranges, one entry per route color. Each is a list of (low, high)
-# pairs; red needs two because its hue wraps around 0/179.
+# pairs; a color whose hue wraps around 0/179 needs two. White is found by low saturation
+# (S high limit) and high brightness, not by hue.
 # Calibrate with:  python color_calibrator.py <color> --write
 TAPE_COLORS = {
     # orange BASELINE (original Lab 6 values that worked); to go back, swap with the line below
     # 'orange': [((0, 0, 20), (70, 255, 255))],
-    'orange': [((31, 30, 86), (81, 255, 255))],   # color_calibrator.py 2026-12-06
-    'red': [((10, 10, 55), (64, 255, 255))],   # color_calibrator.py 2026-12-06
-    'green': [((48, 21, 72), (74, 255, 255))],   # color_calibrator.py 2026-12-06
+    'orange': [((26, 36, 146), (65, 255, 255))],   # color_calibrator.py 2026-12-09
+    'white': [((0, 0, 110), (179, 44, 255))],   # color_calibrator.py 2026-12-09
     'blue': [((110, 10, 56), (169, 255, 255))],   # color_calibrator.py 2026-12-06
 }
 
@@ -36,8 +36,7 @@ TAPE_COLORS = {
 # at the far end of the track). Calibrate from the start position with:
 #   python color_calibrator.py <color> --front --write
 MARKER_COLORS = {
-    'red': [((0, 38, 103), (52, 255, 255)), ((173, 38, 103), (179, 255, 255))],   # color_calibrator.py 2026-12-07
-    'green': [((69, 88, 56), (84, 255, 255))],   # color_calibrator.py 2026-12-07
+    'white': [((0, 0, 170), (179, 40, 255))],   # guess: calibrate (replaced red 2026-12-09)
     'blue': [((91, 64, 96), (105, 255, 255))],   # color_calibrator.py 2026-12-07
 }
 
@@ -58,7 +57,12 @@ START_DELAY_S = 5              # after choosing, before driving (lab waited 5 s 
 # pixels of the chosen color are in view, it follows only that color: that is the turn.
 TRUNK_COLOR = 'orange'
 FORK_SWITCH_AREA = 1500        # px (the camera picture is 320 x 240 = 76800 px)
-DRAW_COLORS = {'red': (0, 0, 255), 'green': (0, 255, 0), 'blue': (255, 0, 0), 'orange': (0, 165, 255)}
+
+# Pixels that match two tape colors at once (e.g. pale orange that also passes as
+# white) go to whichever color has more clear-cut pixels around them, in a square
+# this many pixels wide. Orange-only stays orange; white with a little orange is white.
+OVERLAP_NEIGHBORHOOD = 15
+DRAW_COLORS = {'white': (255, 255, 255), 'blue': (255, 0, 0), 'orange': (0, 165, 255)}
 
 angle_weight = 65
 
@@ -168,7 +172,7 @@ def classify_marker(hsv):
     """Route sign in view: (color, center, radius, outline) or None.
     outline: the sign patch's contour, for drawing.
 
-    Largest solid red/green/blue patch inside MARKER_BAND. Ambiguous views
+    Largest solid white/blue patch inside MARKER_BAND. Ambiguous views
     (two colors of about the same size) give None.
     """
     h = hsv.shape[0]
@@ -201,6 +205,36 @@ def classify_marker(hsv):
         return None
     return best[1], best[2], best[3], best[4]
 
+def resolve_overlaps(masks):
+    """Give each pixel that matches more than one tape color to just one of them.
+
+    masks: {color: mask}. A pixel in only one mask keeps that color. A pixel in
+    several goes to the color (among those it matched) with the most clear-cut
+    pixels in its OVERLAP_NEIGHBORHOOD; with none nearby it stays in all of them.
+    Returns new masks.
+    """
+    colors = list(masks)
+    stack = np.stack([(masks[c] > 0) for c in colors])          # colors x H x W
+    count = stack.sum(axis=0)
+    shared = count >= 2
+    if not shared.any():
+        return masks
+    k = (OVERLAP_NEIGHBORHOOD, OVERLAP_NEIGHBORHOOD)
+    support = np.stack([cv2.boxFilter((stack[i] & (count == 1)).astype(np.float32), -1, k, normalize=False)
+                        for i in range(len(colors))])
+    support[~stack] = -1                                         # only colors the pixel matched
+    winner = support.argmax(axis=0)
+    no_info = support.max(axis=0) <= 0
+    out = {}
+    for i, c in enumerate(colors):
+        keep = stack[i] & (~shared | (winner == i) | no_info)
+        out[c] = keep.astype(np.uint8) * 255
+    return out
+
+def tape_masks(hsv):
+    """Masks of every tape color, with overlaps resolved (see resolve_overlaps)."""
+    return resolve_overlaps({c: make_mask(hsv, r) for c, r in TAPE_COLORS.items()})
+
 def route_mask(hsv, color, committed):
     """Mask of the tape to follow, and whether the rover has taken its branch.
 
@@ -210,14 +244,15 @@ def route_mask(hsv, color, committed):
     """
     if color is None:
         return np.zeros(hsv.shape[:2], np.uint8), False
-    mask = make_mask(hsv, TAPE_COLORS[color])
+    masks = tape_masks(hsv)
+    mask = masks[color]
     if color == TRUNK_COLOR:
         return mask, True                    # orange-only test track
     if not committed:
         if cv2.countNonZero(mask) >= FORK_SWITCH_AREA:
             committed = True
         else:
-            mask = cv2.bitwise_or(mask, make_mask(hsv, TAPE_COLORS[TRUNK_COLOR]))
+            mask = cv2.bitwise_or(mask, masks[TRUNK_COLOR])
     return mask, committed
 
 class SignWatcher:
@@ -303,23 +338,23 @@ def sign_test(grabber=None, max_loops=None):
 
 def select_route(use_camera=True):
     """Pick the route color from the sign at the end of the track: the same
-    color must be seen MARKER_STABLE_FRAMES frames in a row. Or press r/g/b
+    color must be seen MARKER_STABLE_FRAMES frames in a row. Or press w/b
     (o = orange) in the window. Returns the color, or None to quit.
     The rover is not connected yet, so it stays still."""
     cap = open_stream(marker_url) if use_camera else None
     camera_ok = cap is not None and cap.isOpened()
     if use_camera and not camera_ok:
-        print(f"Front camera not available at {marker_url}; press r, g, b or o in the window.")
+        print(f"Front camera not available at {marker_url}; press w, b or o in the window.")
     else:
-        print("Reading the route sign with the front camera (or press r/g/b/o).")
+        print("Reading the route sign with the front camera (or press w/b/o).")
 
-    keys = {ord('r'): 'red', ord('g'): 'green', ord('b'): 'blue', ord('o'): 'orange'}
+    keys = {ord('w'): 'white', ord('b'): 'blue', ord('o'): 'orange'}
     last_color, streak, chosen = None, 0, None
     while chosen is None:
         if camera_ok:
             ret, frame = cap.read()
             if not ret:
-                print("Lost the front camera; press r, g, b or o in the window.")
+                print("Lost the front camera; press w, b or o in the window.")
                 camera_ok = False
             elif MARKER_CAM_ROTATE_180:
                 frame = cv2.rotate(frame, cv2.ROTATE_180)
@@ -343,7 +378,7 @@ def select_route(use_camera=True):
                     chosen = color
         else:
             frame = np.zeros((240, 320, 3), np.uint8)
-        cv2.putText(frame, "Route sign (or press r/g/b/o, q quits)", (0, 15),
+        cv2.putText(frame, "Route sign (or press w/b/o, q quits)", (0, 15),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
         cv2.imshow("Route Selection", frame)
 
@@ -526,7 +561,7 @@ def main():
     parser.add_argument("--color", choices=sorted(TAPE_COLORS),
                         help="skip the front camera and use this route color")
     parser.add_argument("--no-marker-cam", action="store_true",
-                        help="don't use the front camera; pick with r/g/b/o keys")
+                        help="don't use the front camera; pick with w/b/o keys")
     parser.add_argument("--sign-test", action="store_true",
                         help="rover stays still: show the front camera and print the sign color it sees")
     parser.add_argument("--live-sign", action="store_true",

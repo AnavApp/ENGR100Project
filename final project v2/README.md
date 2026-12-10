@@ -17,13 +17,13 @@ earlier version and is unchanged.
 ```bash
 cd "final project v2"
 python3 follow_line.py                  # reads the route sign with the front camera
-python3 follow_line.py --no-marker-cam  # pick the route with r/g/b (o = orange) keys instead
+python3 follow_line.py --no-marker-cam  # pick the route with w/b (o = orange) keys instead
 python3 follow_line.py --color orange   # skip choosing (orange = the oval test track)
 python3 follow_line.py --sign-test      # rover stays still: front camera preview + prints the sign color
 bash net_check.sh                       # network check; results saved to net_check_log.txt
 ```
 
-Track: an orange trunk with red, green and blue branches; the route sign (colored tape on a
+Track: an orange trunk with two branches, white and blue. On 2026-12-09 the team dropped red, green and pink: this camera saw red and pink as orange and green as the floor; the route sign (colored tape on a
 wooden block) stands at the far end. At the start the front camera reads the sign (same color
 8 frames in a row, only inside the band drawn in the window). After 5 s the rover follows orange
 plus its route color, ignoring the other branches. When enough of its color is in view it follows
@@ -32,13 +32,12 @@ only that color (the turn), and stops where that tape ends. Press q in a video w
 ## Calibrate colors (automatic, laptop on ENGR100-400)
 
 ```bash
-python3 color_calibrator.py green --write          # route tape, downward camera -> TAPE_COLORS
-python3 color_calibrator.py green --front --write  # route sign, front camera -> MARKER_COLORS
+python3 color_calibrator.py blue --write           # route tape, downward camera -> TAPE_COLORS
+python3 color_calibrator.py blue --front --write   # route sign, front camera -> MARKER_COLORS
 ```
 
 Box the tape or sign, press Enter. For the floor step show the floor AND the other tape colors
-(no tape of the color being calibrated), or for the sign the background, and press f. Check the mask, press w to save. The red, green and blue values are guesses until
-calibrated.
+(no tape of the color being calibrated), or for the sign the background, and press f. Check the mask, press w to save. White is calibrated by low saturation and brightness (any hue), so it isn't confused with bright colored tape.
 
 ## Changes from Lab 6
 

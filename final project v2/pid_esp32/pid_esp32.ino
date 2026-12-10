@@ -81,6 +81,24 @@ void cameraServerSetup() {
   s->set_framesize(s, FRAMESIZE_QVGA);
   s->set_vflip(s, 0);        // 1-Upside down, 0-No operation
   s->set_hmirror(s, 0);      // 1-Reverse left and right, 0-No operation
+ 
+  // 2026-12-09: stronger colors so the tape colors separate (the camera saw them
+  // washed out: green and orange came out almost the same). Changing these changes
+  // how every tape looks: recalibrate the floor tape colors after uploading.
+  // To go back to the camera's defaults, set COLOR_BOOST to 0.
+#define COLOR_BOOST 1
+#if COLOR_BOOST
+  s->set_saturation(s, 2);   // color strength -2..2 (default 0)
+  s->set_whitebal(s, 1);     // automatic white balance on
+  s->set_awb_gain(s, 1);     // ...with automatic gain
+#endif
+
+  // 2026-12-09: slightly darker auto exposure. The picture was overexposed, so the
+  // orange tape washed out toward white. Range -2..2 (default 0); try -2 if orange
+  // still looks pale, 0 to undo. Recalibrate the floor tape colors after changing.
+#define EXPOSURE_LEVEL -1
+  s->set_exposure_ctrl(s, 1);            // automatic exposure stays on
+  s->set_ae_level(s, EXPOSURE_LEVEL);
 }
 
 void WiFiSetup() {

@@ -7,11 +7,13 @@ keeps almost all of the tape while matching as little floor as possible.
   python color_calibrator.py orange            # downward camera
   python color_calibrator.py orange --write    # also update TAPE_COLORS in follow_line.py
   python color_calibrator.py yellow --write    # yellow arrival strip -> ARRIVAL_COLOR
-  python color_calibrator.py red --front --write   # front camera: route card color -> MARKER_COLORS
+  python color_calibrator.py white --front --write # front camera: route sign color -> MARKER_COLORS
 
 Steps in the windows:
   1. Tape:  drag a box INSIDE the tape, then press Enter/Space (c cancels -> center box).
-  2. Floor: point the camera at bare floor (no tape), press f.  Or press s to skip.
+  2. Floor: show what the range must NOT match (floor, other tape colors) and press f.
+            Up to 4 samples, each from a different spot: f = add another, c = done.
+            Or press s to skip.
   3. Check: the live mask should show the tape white and the floor black.
             w = write to follow_line.py (needs --write)   r = redo   q = quit
 """
@@ -34,6 +36,7 @@ HUE_PAD, SAT_PAD, VAL_PAD = 4, 15, 25   # safety margins around the measured tap
 MAX_PIXELS = 20000          # pixels kept per sample, for speed
 KEEP_TIERS = (0.95, 0.90, 0.80, 0.70)   # if the floor can't be dropped at 95%, accept keeping less tape
 HUE_PERCENTILES = ((2, 98), (5, 95), (10, 90))   # also try narrower hue windows
+MAX_EXCLUDE_SAMPLES = 4     # floor/other-color samples ("f") per calibration: floor + 3 other tape colors
 READ_RETRIES = 10           # failed frame reads in a row before giving up (front camera is slow)
 OPEN_TIMEOUT_MS = 10000
 
@@ -92,11 +95,55 @@ def share_matched(pixels, ranges):
     return cv2.countNonZero(fl.make_mask(img, ranges)) / len(pixels)
 
 
-def compute_range(tape, floor=None):
+LOW_SAT_COLORS = ("white",)  # found by low saturation + brightness instead of hue
+
+
+def pick_best(results):
+    """From (kept, matched, ranges) tries: floor under the limit while keeping as much
+    tape as possible (prefer 95% kept); otherwise the least floor among ranges keeping 80%."""
+    for keep_min in KEEP_TIERS:
+        ok = [r for r in results if r[0] >= keep_min and r[1] <= FLOOR_MATCH_MAX]
+        if ok:
+            return max(ok, key=lambda r: (r[0], -r[1]))
+    usable = [r for r in results if r[0] >= 0.80] or results
+    return min(usable, key=lambda r: (r[1], -r[0]))
+
+
+def compute_range_white(tape, floor=None):
+    """White: any hue, saturation BELOW a limit, brightness above a limit.
+
+    Returns (ranges, tape_kept, floor_matched).
+    """
+    tape = _subsample(np.asarray(tape))
+    s_hi_base = min(255, int(np.percentile(tape[:, 1], 98)) + SAT_PAD)
+    v_base = max(0, int(np.percentile(tape[:, 2], 2)) - VAL_PAD)
+    widest = [((0, 0, v_base), (179, s_hi_base, 255))]
+    if floor is None or len(floor) == 0:
+        return widest, share_matched(tape, widest), None
+    floor = _subsample(np.asarray(floor))
+    # Lower the saturation limit and raise the brightness limit until the floor
+    # and the colored tapes drop out, keeping as much white tape as possible.
+    results = []
+    for s_hi in range(s_hi_base, -1, -5):
+        for v_lo in range(v_base, 256, 10):
+            ranges = [((0, 0, v_lo), (179, s_hi, 255))]
+            kept = share_matched(tape, ranges)
+            if kept < KEEP_TIERS[-1]:
+                break
+            results.append((kept, share_matched(floor, ranges), ranges))
+    if not results:
+        return widest, share_matched(tape, widest), share_matched(floor, widest)
+    kept, matched, ranges = pick_best(results)
+    return ranges, kept, matched
+
+
+def compute_range(tape, floor=None, color=None):
     """Pick an HSV range from tape pixels (and optional floor pixels), both N x 3 HSV.
 
     Returns (ranges, tape_kept, floor_matched).
     """
+    if color in LOW_SAT_COLORS:
+        return compute_range_white(tape, floor)
     tape = _subsample(np.asarray(tape))
     s_base = max(0, int(np.percentile(tape[:, 1], 2)) - SAT_PAD)
     v_base = max(0, int(np.percentile(tape[:, 2], 2)) - VAL_PAD)
@@ -121,16 +168,7 @@ def compute_range(tape, floor=None):
     if not results:
         return widest, share_matched(tape, widest), share_matched(floor, widest)
 
-    # Best: floor under the limit while keeping as much tape as possible.
-    # Prefer keeping 95% of the tape; only accept less if the floor can't be dropped otherwise.
-    for keep_min in KEEP_TIERS:
-        ok = [r for r in results if r[0] >= keep_min and r[1] <= FLOOR_MATCH_MAX]
-        if ok:
-            kept, matched, ranges = max(ok, key=lambda r: (r[0], -r[1]))
-            return ranges, kept, matched
-    # Can't separate: least floor, among ranges that keep at least 80% of the tape
-    usable = [r for r in results if r[0] >= 0.80] or results
-    kept, matched, ranges = min(usable, key=lambda r: (r[1], -r[0]))
+    kept, matched, ranges = pick_best(results)
     return ranges, kept, matched
 
 
@@ -213,7 +251,7 @@ def wait_key(cap, rotate, title, lines, keys):
 
 def main():
     parser = argparse.ArgumentParser(description="Find the HSV range for a tape color.")
-    parser.add_argument("color", help="color name, e.g. orange, red, green, blue, yellow")
+    parser.add_argument("color", help="color name: orange, white, blue")
     parser.add_argument("--front", action="store_true", help="use the front (marker) camera")
     parser.add_argument("--write", action="store_true",
                         help="update follow_line.py with the result (TAPE_COLORS, or MARKER_COLORS with --front)")
@@ -241,19 +279,31 @@ def main():
             print(f"Sampling the tape over {SAMPLE_FRAMES} frames...")
             tape = sample(cap, rotate, box)
 
-            # 2. floor
-            k = wait_key(cap, rotate, title,
-                         ["Now show the background" if args.front
-                          else "Show FLOOR + OTHER TAPE colors" if args.color in ("orange", "red", "green", "blue")
-                          else "Now show BARE FLOOR",
-                          f"(no {args.color} in view)", "f = sample   s = skip"],
-                         (ord("f"), ord("s")))
-            floor = sample(cap, rotate) if k == ord("f") else None
+            # 2. floor / other colors: up to MAX_EXCLUDE_SAMPLES samples, combined
+            what_not = ("the background" if args.front
+                        else "FLOOR / OTHER TAPE" if args.color in ("orange", "white", "pink", "blue", "green", "red")
+                        else "BARE FLOOR")
+            samples = []
+            while len(samples) < MAX_EXCLUDE_SAMPLES:
+                n = len(samples)
+                if n == 0:
+                    lines = [f"Show {what_not}", f"(no {args.color} in view)", "f = sample   s = skip"]
+                    keys = (ord("f"), ord("s"))
+                else:
+                    lines = [f"Sample {n}/{MAX_EXCLUDE_SAMPLES} taken. Move to",
+                             f"more {what_not} (no {args.color})", "f = add sample   c = done"]
+                    keys = (ord("f"), ord("c"))
+                k = wait_key(cap, rotate, title, lines, keys)
+                if k != ord("f"):
+                    break
+                samples.append(sample(cap, rotate))
+                print(f"Sample {len(samples)}/{MAX_EXCLUDE_SAMPLES} of {what_not.lower()} taken.")
+            floor = np.concatenate(samples) if samples else None
             if floor is None:
                 print("Floor skipped: the range may also match the floor. Sampling it is recommended.")
 
             # 3. compute and report
-            ranges, kept, matched = compute_range(tape, floor)
+            ranges, kept, matched = compute_range(tape, floor, args.color)
             mean_bgr = cv2.cvtColor(np.median(tape, axis=0).astype(np.uint8).reshape(1, 1, 3),
                                     cv2.COLOR_HSV2BGR)[0, 0]
             print(f"\nTape median color: HSV {tuple(int(v) for v in np.median(tape, axis=0))}, "
